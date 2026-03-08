@@ -317,6 +317,13 @@ def _capture_session_worker():
     camera_resolution, camera_controls = load_camera_settings()
 
     capture_mode = motion_settings["capture_mode"]
+
+    # Video mode needs lower resolution — Pi Zero 2 W cannot allocate DMA heap
+    # buffers large enough for full-sensor (4608×2592) video frames.
+    if capture_mode == 'video':
+        camera_resolution = config.DEFAULT_VIDEO_RESOLUTION
+        logger.info(f"Video mode: using reduced resolution {camera_resolution}")
+
     threshold = motion_settings["motion_threshold_seconds"]
 
     session_timestamp = datetime.now()

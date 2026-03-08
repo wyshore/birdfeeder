@@ -796,11 +796,25 @@ class _InstanceDetailScreenState extends State<_InstanceDetailScreen> {
   bool _isLoading = false;
   int _currentPhotoIndex = 0;
   final _transformController = TransformationController();
+  late final PageController _pageController;
+  // Local mutable copies — updated immediately on per-photo deletion
+  // so the viewer reacts without waiting for a Firestore round-trip.
+  late List<String> _imageUrls;
+  late List<String> _storagePaths;
 
   MotionInstance get _instance => widget.item.instance;
 
   @override
+  void initState() {
+    super.initState();
+    _pageController = PageController();
+    _imageUrls = List.from(_instance.imageUrls);
+    _storagePaths = List.from(_instance.storagePaths);
+  }
+
+  @override
   void dispose() {
+    _pageController.dispose();
     _transformController.dispose();
     super.dispose();
   }
@@ -849,20 +863,93 @@ class _InstanceDetailScreenState extends State<_InstanceDetailScreen> {
   }
 
   void _openSpeciesPicker() {
+    final selectedUrl = _imageUrls.isNotEmpty ? _imageUrls[_currentPhotoIndex] : '';
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
       builder: (ctx) => _SpeciesPickerSheet(
         itemId: _instance.id,
-        imageUrl: _instance.thumbnailUrl,
+        imageUrl: selectedUrl,
         collectionPath: LogPaths.motionCaptures,
-        useSnakeCase: true, // Pi writes snake_case for instances
+        useSnakeCase: true,
+        markAsIdentified: false, // Per-photo: only update catalog, leave capture in Activity
         onIdentified: () {
-          if (mounted) Navigator.pop(context);
+          // Stay on this screen — user may catalog more photos or delete some
         },
       ),
     );
+  }
+
+  Future<void> _deleteCurrentPhoto() async {
+    if (_imageUrls.isEmpty) return;
+
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Delete this photo?'),
+        content: const Text('This photo will be permanently removed from the capture.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: ElevatedButton.styleFrom(backgroundColor: Colors.red),
+            child: const Text('Delete', style: TextStyle(color: Colors.white)),
+          ),
+        ],
+      ),
+    );
+    if (confirm != true) return;
+
+    setState(() => _isLoading = true);
+    try {
+      final idx = _currentPhotoIndex;
+      final url = _imageUrls[idx];
+      final path = idx < _storagePaths.length ? _storagePaths[idx] : '';
+
+      // Delete file from Storage
+      if (path.isNotEmpty) {
+        try { await FirebaseStorage.instance.ref(path).delete(); } catch (_) {}
+      }
+
+      final docRef = FirebaseFirestore.instance
+          .collection(LogPaths.motionCaptures)
+          .doc(_instance.id);
+
+      if (_imageUrls.length == 1) {
+        // Last photo — delete the whole capture document
+        await docRef.delete();
+        if (mounted) Navigator.pop(context);
+        return;
+      }
+
+      // Remove just this photo from the Firestore arrays
+      final updates = <String, dynamic>{
+        'image_urls': FieldValue.arrayRemove([url]),
+        'file_count': FieldValue.increment(-1),
+      };
+      if (path.isNotEmpty) {
+        updates['storage_paths'] = FieldValue.arrayRemove([path]);
+      }
+      await docRef.update(updates);
+
+      // Update local state immediately so the viewer reflects the deletion
+      setState(() {
+        _imageUrls.removeAt(idx);
+        if (idx < _storagePaths.length) _storagePaths.removeAt(idx);
+        if (_currentPhotoIndex >= _imageUrls.length) {
+          _currentPhotoIndex = _imageUrls.length - 1;
+        }
+        _isLoading = false;
+      });
+      _pageController.jumpToPage(_currentPhotoIndex);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('Delete failed: $e')));
+        setState(() => _isLoading = false);
+      }
+    }
   }
 
   @override
@@ -967,7 +1054,7 @@ class _InstanceDetailScreenState extends State<_InstanceDetailScreen> {
                               _metaRow('Mode', _instance.captureMode == 'video' ? 'Video' : 'Photo burst'),
                               _metaRow(
                                 _instance.isVideo ? 'Recording' : 'Photos',
-                                _instance.isVideo ? '1 video' : '${_instance.fileCount}',
+                                _instance.isVideo ? '1 video' : '${_imageUrls.length}',
                               ),
                               if (_instance.resolution.isNotEmpty)
                                 _metaRow('Resolution', _instance.resolution),
@@ -976,8 +1063,8 @@ class _InstanceDetailScreenState extends State<_InstanceDetailScreen> {
 
                               ElevatedButton.icon(
                                 onPressed: _isLoading ? null : _openSpeciesPicker,
-                                icon: const Icon(Icons.search),
-                                label: const Text('Identify as...', style: TextStyle(fontSize: 16)),
+                                icon: const Icon(Icons.add_to_photos),
+                                label: const Text('Catalog this photo', style: TextStyle(fontSize: 15)),
                                 style: ElevatedButton.styleFrom(
                                   padding: const EdgeInsets.symmetric(vertical: 14),
                                   backgroundColor: theme.primaryColor,
@@ -985,12 +1072,25 @@ class _InstanceDetailScreenState extends State<_InstanceDetailScreen> {
                                 ),
                               ),
 
-                              const SizedBox(height: 28),
+                              const SizedBox(height: 10),
+
+                              OutlinedButton.icon(
+                                onPressed: _isLoading ? null : _deleteCurrentPhoto,
+                                icon: const Icon(Icons.hide_image_outlined),
+                                label: const Text('Delete this photo'),
+                                style: OutlinedButton.styleFrom(
+                                  padding: const EdgeInsets.symmetric(vertical: 12),
+                                  foregroundColor: Colors.orange.shade400,
+                                  side: BorderSide(color: Colors.orange.shade400),
+                                ),
+                              ),
+
+                              const SizedBox(height: 10),
 
                               OutlinedButton.icon(
                                 onPressed: _isLoading ? null : _delete,
                                 icon: const Icon(Icons.delete_forever),
-                                label: const Text('No bird? Delete'),
+                                label: const Text('Delete capture'),
                                 style: OutlinedButton.styleFrom(
                                   padding: const EdgeInsets.symmetric(vertical: 12),
                                   foregroundColor: Colors.red.shade400,
@@ -1013,46 +1113,89 @@ class _InstanceDetailScreenState extends State<_InstanceDetailScreen> {
   }
 
   Widget _buildPhotoViewer(ThemeData theme) {
-    if (_instance.imageUrls.isEmpty) {
+    if (_imageUrls.isEmpty) {
       return const Center(
         child: Icon(Icons.image_not_supported, size: 80, color: Colors.grey),
       );
     }
+    final count = _imageUrls.length;
     return Column(
       children: [
         Expanded(
-          child: PageView.builder(
-            itemCount: _instance.imageUrls.length,
-            onPageChanged: (i) => setState(() {
-              _currentPhotoIndex = i;
-              _transformController.value = Matrix4.identity();
-            }),
-            itemBuilder: (ctx, i) => InteractiveViewer(
-              transformationController: i == _currentPhotoIndex ? _transformController : null,
-              boundaryMargin: EdgeInsets.zero,
-              minScale: 1.0,
-              maxScale: 5.0,
-              child: CachedNetworkImage(
-                imageUrl: _instance.imageUrls[i],
-                fit: BoxFit.contain,
-                placeholder: (_, __) => Center(
-                  child: CircularProgressIndicator(color: theme.primaryColor),
+          child: Stack(
+            alignment: Alignment.center,
+            children: [
+              PageView.builder(
+                controller: _pageController,
+                itemCount: count,
+                onPageChanged: (i) => setState(() {
+                  _currentPhotoIndex = i;
+                  _transformController.value = Matrix4.identity();
+                }),
+                itemBuilder: (ctx, i) => InteractiveViewer(
+                  transformationController: i == _currentPhotoIndex ? _transformController : null,
+                  boundaryMargin: EdgeInsets.zero,
+                  minScale: 1.0,
+                  maxScale: 5.0,
+                  child: CachedNetworkImage(
+                    imageUrl: _imageUrls[i],
+                    fit: BoxFit.contain,
+                    placeholder: (_, __) => Center(
+                      child: CircularProgressIndicator(color: theme.primaryColor),
+                    ),
+                    errorWidget: (_, __, ___) =>
+                        const Icon(Icons.image_not_supported, size: 80, color: Colors.grey),
+                  ),
                 ),
-                errorWidget: (_, __, ___) =>
-                    const Icon(Icons.image_not_supported, size: 80, color: Colors.grey),
               ),
-            ),
+              if (count > 1 && _currentPhotoIndex > 0)
+                Positioned(
+                  left: 8,
+                  child: _navArrow(
+                    icon: Icons.arrow_back_ios_new,
+                    onTap: () => _pageController.previousPage(
+                      duration: const Duration(milliseconds: 300),
+                      curve: Curves.easeInOut,
+                    ),
+                  ),
+                ),
+              if (count > 1 && _currentPhotoIndex < count - 1)
+                Positioned(
+                  right: 8,
+                  child: _navArrow(
+                    icon: Icons.arrow_forward_ios,
+                    onTap: () => _pageController.nextPage(
+                      duration: const Duration(milliseconds: 300),
+                      curve: Curves.easeInOut,
+                    ),
+                  ),
+                ),
+            ],
           ),
         ),
-        if (_instance.fileCount > 1)
+        if (count > 1)
           Padding(
             padding: const EdgeInsets.symmetric(vertical: 8),
             child: Text(
-              'Photo ${_currentPhotoIndex + 1} of ${_instance.fileCount}',
+              'Photo ${_currentPhotoIndex + 1} of $count',
               style: const TextStyle(color: Colors.white60, fontSize: 13),
             ),
           ),
       ],
+    );
+  }
+
+  Widget _navArrow({required IconData icon, required VoidCallback onTap}) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.all(8),
+        decoration: const BoxDecoration(
+          color: Colors.black54,
+          shape: BoxShape.circle,
+        ),
+        child: Icon(icon, color: Colors.white, size: 24),
+      ),
     );
   }
 
@@ -1354,6 +1497,10 @@ class _SpeciesPickerSheet extends StatefulWidget {
   final String imageUrl;
   final String collectionPath;
   final bool useSnakeCase; // true for motion instances, false for snapshots
+  /// When false, only the catalog is updated — the source document's
+  /// is_identified / isIdentified field is left unchanged. Use this for
+  /// per-photo cataloging so the capture stays visible in Activity.
+  final bool markAsIdentified;
   final VoidCallback onIdentified;
 
   const _SpeciesPickerSheet({
@@ -1361,6 +1508,7 @@ class _SpeciesPickerSheet extends StatefulWidget {
     required this.imageUrl,
     required this.collectionPath,
     required this.useSnakeCase,
+    this.markAsIdentified = true,
     required this.onIdentified,
   });
 
@@ -1404,19 +1552,23 @@ class _SpeciesPickerSheetState extends State<_SpeciesPickerSheet> {
           ));
         }
 
-        // Update sighting/instance with the correct field names
-        if (widget.useSnakeCase) {
-          txn.update(itemRef, {
-            'is_identified': true,
-            'catalog_bird_id': catalogBirdId,
-            'species_name': speciesName,
-          });
-        } else {
-          txn.update(itemRef, {
-            'isIdentified': true,
-            'catalogBirdId': catalogBirdId,
-            'speciesName': speciesName,
-          });
+        // Only mark the source document as identified when requested.
+        // Per-photo cataloging (markAsIdentified: false) leaves the
+        // capture visible in Activity so the user can keep working.
+        if (widget.markAsIdentified) {
+          if (widget.useSnakeCase) {
+            txn.update(itemRef, {
+              'is_identified': true,
+              'catalog_bird_id': catalogBirdId,
+              'species_name': speciesName,
+            });
+          } else {
+            txn.update(itemRef, {
+              'isIdentified': true,
+              'catalogBirdId': catalogBirdId,
+              'speciesName': speciesName,
+            });
+          }
         }
       });
 
@@ -1424,7 +1576,11 @@ class _SpeciesPickerSheetState extends State<_SpeciesPickerSheet> {
         Navigator.pop(context);
         widget.onIdentified();
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Identified as $speciesName')),
+          SnackBar(content: Text(
+            widget.markAsIdentified
+                ? 'Identified as $speciesName'
+                : 'Photo cataloged as $speciesName',
+          )),
         );
       }
     } catch (e) {

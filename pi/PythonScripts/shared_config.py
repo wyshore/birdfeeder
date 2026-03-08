@@ -124,7 +124,8 @@ DEFAULT_VIDEO_FIXED_DURATION = 10.0    # Seconds for fixed-length video mode
 INSTANCE_METADATA_SUFFIX = '.meta.json'  # Sidecar file extension for upload queue
 
 # Camera Settings
-DEFAULT_CAPTURE_RESOLUTION = (4608, 2592)  # Full resolution for motion capture
+DEFAULT_CAPTURE_RESOLUTION = (4608, 2592)  # Full resolution for still photo capture
+DEFAULT_VIDEO_RESOLUTION = (1920, 1080)    # Lower resolution for video — Pi Zero 2 W CMA heap can't allocate full-res video buffers
 DEFAULT_STREAM_RESOLUTION = (640, 360)      # Low-res for live streaming
 DEFAULT_SNAPSHOT_RESOLUTION = (2560, 1440)  # High-res for manual snapshots
 DEFAULT_FRAMERATE = 10
