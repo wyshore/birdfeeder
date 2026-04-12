@@ -162,6 +162,32 @@ class _LiveFeedScreenState extends State<LiveFeedScreen> {
 
   Future<void> _toggleStreaming() async {
     final newStatus = !_isStreamingEnabled;
+
+    // Live stream and motion capture both need exclusive camera access.
+    // Show a clear explanation instead of letting the Pi silently fail.
+    if (newStatus && _motionCaptureEnabled) {
+      if (mounted) {
+        showDialog(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('Motion Capture Is Active'),
+            content: const Text(
+              'Live stream and motion capture share the same camera. '
+              'Disable motion capture in Settings, wait a few seconds for '
+              'the Pi to release the camera, then try again.',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('OK'),
+              ),
+            ],
+          ),
+        );
+      }
+      return;
+    }
+
     setState(() {
       _isConnecting = newStatus;
     });
@@ -204,7 +230,7 @@ class _LiveFeedScreenState extends State<LiveFeedScreen> {
     if (mounted && _connectionStatus == 'Connecting') setState(() {});
   });
 
-  const maxWaitTime = Duration(seconds: 20); // wait up to 20s for server
+  const maxWaitTime = Duration(seconds: 45); // wait up to 45s for Pi to start camera_server
   final startTime = DateTime.now();
 
   while (mounted && _isStreamingEnabled) {
@@ -255,7 +281,7 @@ class _LiveFeedScreenState extends State<LiveFeedScreen> {
         _disconnectSocket();
         _stopBorderPulse(); 
         _showSimpleMessage(context, 'Error',
-            'Failed to connect to $PiConnectionService().ipAddress:$streamPort after waiting ${elapsed.inSeconds}s.');
+            'Failed to connect to ${PiConnectionService().ipAddress}:$streamPort after waiting ${elapsed.inSeconds}s.');
         return;
       }
     }

@@ -35,19 +35,25 @@ class Bird {
   }
 
   /// Generates the initial data map when creating a new catalog entry.
+  /// [captureTime] should be the actual photo timestamp so that
+  /// firstSeen/lastSeen reflect when the bird was photographed, not cataloged.
   static Map<String, dynamic> createNewCatalogEntry({
     required String speciesName,
     required String imageStoragePath,
     String description = '',
+    DateTime? captureTime,
   }) {
+    final dynamic seenTs = captureTime != null
+        ? Timestamp.fromDate(captureTime)
+        : FieldValue.serverTimestamp();
     return {
       'commonName': speciesName,
       'description': description,
       'primaryImageUrl': imageStoragePath,
       'sightingCount': 1,
-      'firstSeen': FieldValue.serverTimestamp(),
+      'firstSeen': seenTs,
       'createdAt': FieldValue.serverTimestamp(),
-      'lastSeen': FieldValue.serverTimestamp(),
+      'lastSeen': seenTs,
     };
   }
 

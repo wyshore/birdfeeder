@@ -24,6 +24,9 @@ class _ActivityScreenState extends State<ActivityScreen> {
   final Set<String> _selectedIds = {};
   bool _isSelectionMode = false;
   bool _isRefreshing = false;
+  // Cache the latest stream data so the FAB can reference it without
+  // creating a second subscription to the single-subscription stream.
+  List<_ActivityItem> _currentItems = [];
 
   late final Stream<List<_ActivityItem>> _unidentifiedStream;
 
@@ -137,22 +140,32 @@ class _ActivityScreenState extends State<ActivityScreen> {
     final storage = FirebaseStorage.instance;
 
     try {
+      // Collect all Storage paths to delete in parallel.
+      final storagePaths = <String>[];
       for (final item in toDelete) {
         if (item is _InstanceItem) {
-          for (final path in item.instance.storagePaths) {
-            if (path.isNotEmpty) {
-              try { await storage.ref(path).delete(); } catch (_) {}
-            }
-          }
-          await firestore.collection(LogPaths.motionCaptures).doc(item.id).delete();
+          storagePaths.addAll(item.instance.storagePaths.where((p) => p.isNotEmpty));
         } else if (item is _SnapshotItem) {
-          final path = item.sighting.storagePath;
-          if (path.isNotEmpty) {
-            try { await storage.ref(path).delete(); } catch (_) {}
-          }
-          await firestore.collection(item.collectionPath).doc(item.id).delete();
+          if (item.sighting.storagePath.isNotEmpty) storagePaths.add(item.sighting.storagePath);
         }
       }
+
+      // Delete Storage files in parallel (ignore individual 404s).
+      await Future.wait(
+        storagePaths.map((p) => storage.ref(p).delete().catchError((_) {})),
+      );
+
+      // Delete Firestore docs in a single batch (up to 500 ops).
+      final batch = firestore.batch();
+      for (final item in toDelete) {
+        if (item is _InstanceItem) {
+          batch.delete(firestore.collection(LogPaths.motionCaptures).doc(item.id));
+        } else if (item is _SnapshotItem) {
+          batch.delete(firestore.collection(item.collectionPath).doc(item.id));
+        }
+      }
+      await batch.commit();
+
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('Deleted ${toDelete.length} item(s).')),
@@ -196,22 +209,32 @@ class _ActivityScreenState extends State<ActivityScreen> {
     final storage = FirebaseStorage.instance;
 
     try {
+      // Collect all Storage paths to delete in parallel.
+      final storagePaths = <String>[];
       for (final item in group.items) {
         if (item is _InstanceItem) {
-          for (final path in item.instance.storagePaths) {
-            if (path.isNotEmpty) {
-              try { await storage.ref(path).delete(); } catch (_) {}
-            }
-          }
-          await firestore.collection(LogPaths.motionCaptures).doc(item.id).delete();
+          storagePaths.addAll(item.instance.storagePaths.where((p) => p.isNotEmpty));
         } else if (item is _SnapshotItem) {
-          final path = item.sighting.storagePath;
-          if (path.isNotEmpty) {
-            try { await storage.ref(path).delete(); } catch (_) {}
-          }
-          await firestore.collection(item.collectionPath).doc(item.id).delete();
+          if (item.sighting.storagePath.isNotEmpty) storagePaths.add(item.sighting.storagePath);
         }
       }
+
+      // Delete Storage files in parallel (ignore individual 404s).
+      await Future.wait(
+        storagePaths.map((p) => storage.ref(p).delete().catchError((_) {})),
+      );
+
+      // Delete Firestore docs in a single batch (up to 500 ops).
+      final batch = firestore.batch();
+      for (final item in group.items) {
+        if (item is _InstanceItem) {
+          batch.delete(firestore.collection(LogPaths.motionCaptures).doc(item.id));
+        } else if (item is _SnapshotItem) {
+          batch.delete(firestore.collection(item.collectionPath).doc(item.id));
+        }
+      }
+      await batch.commit();
+
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('Cleared $count item${count != 1 ? 's' : ''} from $dayLabel.')),
@@ -354,6 +377,13 @@ class _ActivityScreenState extends State<ActivityScreen> {
           }
 
           final all = snapshot.data!;
+          // Keep _currentItems in sync so the FAB can reference it without
+          // opening a second subscription to the single-subscription stream.
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted && _currentItems != all) {
+              setState(() => _currentItems = all);
+            }
+          });
 
           if (all.isEmpty) {
             return Center(
@@ -465,14 +495,11 @@ class _ActivityScreenState extends State<ActivityScreen> {
         },
       ),
       floatingActionButton: _isSelectionMode && _selectedIds.isNotEmpty
-          ? StreamBuilder<List<_ActivityItem>>(
-              stream: _unidentifiedStream,
-              builder: (ctx, snap) => FloatingActionButton.extended(
-                onPressed: snap.hasData ? () => _deleteSelected(snap.data!) : null,
-                label: Text('Delete (${_selectedIds.length})'),
-                icon: const Icon(Icons.delete),
-                backgroundColor: Colors.red,
-              ),
+          ? FloatingActionButton.extended(
+              onPressed: () => _deleteSelected(_currentItems),
+              label: Text('Delete (${_selectedIds.length})'),
+              icon: const Icon(Icons.delete),
+              backgroundColor: Colors.red,
             )
           : null,
       floatingActionButtonLocation: FloatingActionButtonLocation.centerFloat,
@@ -879,6 +906,7 @@ class _InstanceDetailScreenState extends State<_InstanceDetailScreen> {
         collectionPath: LogPaths.motionCaptures,
         useSnakeCase: true,
         markAsIdentified: false,
+        sightingTimestamp: _instance.timestamp,
         onCataloged: (speciesName, catalogBirdId) {
           _onPhotoCataloged(idx, selectedUrl, selectedPath, speciesName, catalogBirdId);
         },
@@ -1387,6 +1415,7 @@ class _SightingDetailScreenState extends State<_SightingDetailScreen> {
         imageUrl: _sighting.imageUrl,
         collectionPath: widget.item.collectionPath,
         useSnakeCase: false, // snapshots and legacy captures both use camelCase
+        sightingTimestamp: _sighting.timestamp,
         onIdentified: () {
           if (mounted) Navigator.pop(context);
         },
@@ -1570,6 +1599,9 @@ class _SpeciesPickerSheet extends StatefulWidget {
   /// is_identified / isIdentified field is left unchanged. Use this for
   /// per-photo cataloging so the capture stays visible in Activity.
   final bool markAsIdentified;
+  /// The actual capture timestamp so that catalog firstSeen/lastSeen
+  /// reflect when the bird was photographed, not when the user cataloged it.
+  final DateTime? sightingTimestamp;
   /// Optional callback fired (before the sheet closes) after a successful
   /// transaction. Use this to do follow-up work such as creating a standalone
   /// sighting doc and removing the photo from its parent instance.
@@ -1582,6 +1614,7 @@ class _SpeciesPickerSheet extends StatefulWidget {
     required this.collectionPath,
     required this.useSnakeCase,
     this.markAsIdentified = true,
+    this.sightingTimestamp,
     this.onCataloged,
     required this.onIdentified,
   });
@@ -1614,15 +1647,22 @@ class _SpeciesPickerSheetState extends State<_SpeciesPickerSheet> {
       await firestore.runTransaction((txn) async {
         final catalogSnap = await txn.get(catalogRef);
 
+        // Use the actual capture timestamp so firstSeen/lastSeen reflect
+        // when the bird was photographed, not when the user cataloged it.
+        final dynamic seenTs = widget.sightingTimestamp != null
+            ? Timestamp.fromDate(widget.sightingTimestamp!)
+            : FieldValue.serverTimestamp();
+
         if (catalogSnap.exists) {
           txn.update(catalogRef, {
             'sightingCount': FieldValue.increment(1),
-            'lastSeen': FieldValue.serverTimestamp(),
+            'lastSeen': seenTs,
           });
         } else {
           txn.set(catalogRef, Bird.createNewCatalogEntry(
             speciesName: speciesName,
             imageStoragePath: widget.imageUrl,
+            captureTime: widget.sightingTimestamp,
           ));
         }
 

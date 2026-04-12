@@ -356,8 +356,24 @@ class _BirdProfileScreenState extends State<BirdProfileScreen> {
           );
         }
 
-        final profileSightings = snapshot.data ?? [];
+        // Filter out ghost docs (old motion-instance docs that have catalogBirdId
+        // set but no imageUrl — they show as broken tiles and pollute the stats).
+        final profileSightings = (snapshot.data ?? [])
+            .where((ps) => ps.sighting.imageUrl.isNotEmpty)
+            .toList();
         final sightings = profileSightings.map((ps) => ps.sighting).toList();
+
+        // Derive stats from actual loaded sightings, not the stored Bird doc
+        // fields (which can drift due to counter increments that didn't create
+        // a proper sighting document).
+        final actualCount = profileSightings.length;
+        DateTime? firstSeen;
+        DateTime? lastSeen;
+        for (final ps in profileSightings) {
+          final t = ps.sighting.timestamp;
+          if (firstSeen == null || t.isBefore(firstSeen)) firstSeen = t;
+          if (lastSeen == null || t.isAfter(lastSeen)) lastSeen = t;
+        }
 
         return Scaffold(
           appBar: AppBar(
@@ -396,21 +412,21 @@ class _BirdProfileScreenState extends State<BirdProfileScreen> {
                     children: [
                       _StatCard(
                         label: 'Sightings',
-                        value: '${_bird.sightingCount}',
+                        value: '$actualCount',
                         icon: Icons.photo_camera,
                         color: theme.primaryColor,
                       ),
                       const SizedBox(width: 10),
                       _StatCard(
                         label: 'First seen',
-                        value: _formatShortDate(_bird.firstSeen),
+                        value: firstSeen != null ? _formatShortDate(firstSeen) : '—',
                         icon: Icons.star_outline,
                         color: Colors.green.shade600,
                       ),
                       const SizedBox(width: 10),
                       _StatCard(
                         label: 'Last seen',
-                        value: _formatShortDate(_bird.lastSeen),
+                        value: lastSeen != null ? _formatShortDate(lastSeen) : '—',
                         icon: Icons.access_time,
                         color: Colors.orange.shade700,
                       ),
@@ -524,7 +540,7 @@ class _BirdProfileScreenState extends State<BirdProfileScreen> {
       '', 'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
       'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'
     ];
-    return '${months[dt.month]} ${dt.day}';
+    return '${months[dt.month]} ${dt.day}, ${dt.year}';
   }
 }
 
