@@ -48,6 +48,7 @@ class _LiveFeedScreenState extends State<LiveFeedScreen> {
   String? _selectedThumbnailUrl;
   bool _isTestCaptureLoading = false;
   String? _testCaptureError;
+  bool _motionCaptureEnabled = false;
   final _testCaptureTransformController = TransformationController();
 
   // Firestore listeners
@@ -128,6 +129,7 @@ class _LiveFeedScreenState extends State<LiveFeedScreen> {
         setState(() {
           _streamResolution = _formatResolution(data['stream_resolution']);
           _snapshotResolution = _formatResolution(data['snapshot_resolution']);
+          _motionCaptureEnabled = data['motion_capture_enabled'] as bool? ?? false;
         });
       }
     }, onError: (error) {
@@ -329,6 +331,32 @@ class _LiveFeedScreenState extends State<LiveFeedScreen> {
 
   Future<void> _requestTestCapture() async {
     if (_isTestCaptureLoading) return; // Debounce
+
+    // Motion capture holds an exclusive camera handle — test capture cannot
+    // run at the same time. Show a clear explanation rather than letting it
+    // fail silently on the Pi.
+    if (_motionCaptureEnabled) {
+      if (mounted) {
+        showDialog(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('Motion Capture Is Active'),
+            content: const Text(
+              'Test capture and motion capture share the same camera. '
+              'Disable motion capture in Settings, wait a few seconds for '
+              'the Pi to release the camera, then try again.',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('OK'),
+              ),
+            ],
+          ),
+        );
+      }
+      return;
+    }
 
     // Check if Pi is online
     if (!PiConnectionService().isOnline) {

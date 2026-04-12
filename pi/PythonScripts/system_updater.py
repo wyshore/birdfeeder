@@ -708,6 +708,25 @@ def take_test_capture():
         logger.warning("Test capture already in progress - ignoring")
         return
 
+    # motion_capture.py holds an exclusive Picamera2 handle for as long as
+    # it is running. Attempting a second Picamera2() here would fail.
+    # Check the PID file to detect this before touching the camera.
+    if os.path.exists(config.MOTION_CAPTURE_PID_FILE):
+        try:
+            with open(config.MOTION_CAPTURE_PID_FILE) as _f:
+                _pid = int(_f.read().strip())
+            os.kill(_pid, 0)  # Signal 0 = just check if the process exists
+            # Process is alive — report a clear error and bail out
+            logger.warning("Motion capture process is running — cannot use camera for test capture")
+            db.document(config.TEST_CAPTURE_STATUS_PATH).set({
+                "requested": False,
+                "error": "Motion capture is enabled. Disable it in Settings first.",
+                "timestamp": config.get_timestamp_string(),
+            })
+            return
+        except (ValueError, ProcessLookupError):
+            pass  # Stale PID file — process is gone, safe to proceed
+
     is_test_capturing = True
     logger.info("=== TEST CAPTURE REQUESTED ===")
 

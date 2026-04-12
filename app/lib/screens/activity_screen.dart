@@ -863,7 +863,12 @@ class _InstanceDetailScreenState extends State<_InstanceDetailScreen> {
   }
 
   void _openSpeciesPicker() {
-    final selectedUrl = _imageUrls.isNotEmpty ? _imageUrls[_currentPhotoIndex] : '';
+    // Capture index + paths now, before the async picker opens, so the
+    // callback uses the correct photo even if the user taps quickly.
+    final idx         = _currentPhotoIndex;
+    final selectedUrl = _imageUrls.isNotEmpty ? _imageUrls[idx] : '';
+    final selectedPath = idx < _storagePaths.length ? _storagePaths[idx] : '';
+
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
@@ -873,12 +878,76 @@ class _InstanceDetailScreenState extends State<_InstanceDetailScreen> {
         imageUrl: selectedUrl,
         collectionPath: LogPaths.motionCaptures,
         useSnakeCase: true,
-        markAsIdentified: false, // Per-photo: only update catalog, leave capture in Activity
+        markAsIdentified: false,
+        onCataloged: (speciesName, catalogBirdId) {
+          _onPhotoCataloged(idx, selectedUrl, selectedPath, speciesName, catalogBirdId);
+        },
         onIdentified: () {
-          // Stay on this screen — user may catalog more photos or delete some
+          // No-op: onCataloged handles the post-success work
         },
       ),
     );
+  }
+
+  /// Called after the species picker transaction succeeds.
+  /// Creates a standalone sighting doc (camelCase, readable by bird profile
+  /// screen) and removes the photo from this instance's arrays.
+  Future<void> _onPhotoCataloged(
+    int idx,
+    String url,
+    String path,
+    String speciesName,
+    String catalogBirdId,
+  ) async {
+    final firestore   = FirebaseFirestore.instance;
+    final instanceRef = firestore.collection(LogPaths.motionCaptures).doc(_instance.id);
+
+    try {
+      // 1. Create a standalone sighting document with camelCase fields so
+      //    bird_profile_screen.dart can find it via catalogBirdId query.
+      await firestore.collection(LogPaths.motionCaptures).add({
+        'imageUrl':     url,
+        'storagePath':  path,
+        'resolution':   _instance.resolution,
+        'timestamp':    Timestamp.fromDate(_instance.timestamp),
+        'isIdentified': true,
+        'catalogBirdId': catalogBirdId,
+        'speciesName':  speciesName,
+        'sourceType':   'motion_capture',
+      });
+
+      // 2. Remove this photo from the instance (or delete instance if last photo)
+      if (_imageUrls.length == 1) {
+        await instanceRef.delete();
+        if (mounted) Navigator.pop(context);
+        return;
+      }
+
+      final updates = <String, dynamic>{
+        'image_urls': FieldValue.arrayRemove([url]),
+        'file_count': FieldValue.increment(-1),
+      };
+      if (path.isNotEmpty) {
+        updates['storage_paths'] = FieldValue.arrayRemove([path]);
+      }
+      await instanceRef.update(updates);
+
+      // 3. Reflect in local state immediately
+      if (!mounted) return;
+      setState(() {
+        _imageUrls.removeAt(idx);
+        if (idx < _storagePaths.length) _storagePaths.removeAt(idx);
+        if (_currentPhotoIndex >= _imageUrls.length) {
+          _currentPhotoIndex = _imageUrls.length - 1;
+        }
+      });
+      _pageController.jumpToPage(_currentPhotoIndex);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('Catalog cleanup failed: $e')));
+      }
+    }
   }
 
   Future<void> _deleteCurrentPhoto() async {
@@ -1501,6 +1570,10 @@ class _SpeciesPickerSheet extends StatefulWidget {
   /// is_identified / isIdentified field is left unchanged. Use this for
   /// per-photo cataloging so the capture stays visible in Activity.
   final bool markAsIdentified;
+  /// Optional callback fired (before the sheet closes) after a successful
+  /// transaction. Use this to do follow-up work such as creating a standalone
+  /// sighting doc and removing the photo from its parent instance.
+  final void Function(String speciesName, String catalogBirdId)? onCataloged;
   final VoidCallback onIdentified;
 
   const _SpeciesPickerSheet({
@@ -1509,6 +1582,7 @@ class _SpeciesPickerSheet extends StatefulWidget {
     required this.collectionPath,
     required this.useSnakeCase,
     this.markAsIdentified = true,
+    this.onCataloged,
     required this.onIdentified,
   });
 
@@ -1573,6 +1647,9 @@ class _SpeciesPickerSheetState extends State<_SpeciesPickerSheet> {
       });
 
       if (mounted) {
+        // Fire onCataloged before closing so the caller can do follow-up
+        // Firestore writes while the context is still valid.
+        widget.onCataloged?.call(speciesName, catalogBirdId);
         Navigator.pop(context);
         widget.onIdentified();
         ScaffoldMessenger.of(context).showSnackBar(
