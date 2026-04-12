@@ -34,12 +34,39 @@ class BirdProfileScreen extends StatefulWidget {
 class _BirdProfileScreenState extends State<BirdProfileScreen> {
   late Bird _bird;
   late Stream<List<_ProfileSighting>> _sightingsStream;
+  // Prevent the auto-repair write from firing more than once per screen open.
+  bool _hasRepairedBirdDoc = false;
 
   @override
   void initState() {
     super.initState();
     _bird = widget.bird;
     _sightingsStream = _buildSightingsStream();
+  }
+
+  // ── Auto-repair stored Bird doc fields ───────────────────────────────────
+  // Fires at most once per screen open when the stored sightingCount / dates
+  // differ from what the actual sighting documents say. This keeps the catalog
+  // card counts accurate without an expensive per-card live query.
+  void _maybeRepairBirdDoc(int actualCount, DateTime? firstSeen, DateTime? lastSeen) {
+    if (_hasRepairedBirdDoc) return;
+    _hasRepairedBirdDoc = true;
+
+    final countOff = actualCount != _bird.sightingCount;
+    final firstOff = firstSeen != null && firstSeen != _bird.firstSeen;
+    final lastOff  = lastSeen  != null && lastSeen  != _bird.lastSeen;
+    if (!countOff && !firstOff && !lastOff) return;
+
+    final updates = <String, dynamic>{};
+    if (countOff) updates['sightingCount'] = actualCount;
+    if (firstOff) updates['firstSeen'] = Timestamp.fromDate(firstSeen);
+    if (lastOff)  updates['lastSeen']  = Timestamp.fromDate(lastSeen);
+
+    FirebaseFirestore.instance
+        .collection(Bird.collectionPath)
+        .doc(_bird.id)
+        .update(updates)
+        .catchError((_) {}); // fire-and-forget; non-critical
   }
 
   // ── Stream: merge both collections, no orderBy = no composite index needed ──
@@ -374,6 +401,13 @@ class _BirdProfileScreenState extends State<BirdProfileScreen> {
           if (firstSeen == null || t.isBefore(firstSeen)) firstSeen = t;
           if (lastSeen == null || t.isAfter(lastSeen)) lastSeen = t;
         }
+
+        // Fire-and-forget repair if stored Bird doc fields have drifted.
+        // This keeps the catalog card count/dates accurate after the first
+        // time the user opens this profile screen.
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          _maybeRepairBirdDoc(actualCount, firstSeen, lastSeen);
+        });
 
         return Scaffold(
           appBar: AppBar(
