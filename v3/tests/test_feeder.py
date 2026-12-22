@@ -13,6 +13,7 @@ class Cam:
     def __init__(s, frames): s.f = list(frames)
     def start_stills(s): pass
     def stop(s): pass
+    rest = wake = stop
     def grab(s): return Image.open(s.f.pop(0) if len(s.f) > 1 else s.f[0]).convert("RGB")
 
 
@@ -41,6 +42,14 @@ F.want_live = True; assert "live" in F.not_now(); F.want_live = False
 # the whole loop, from a movement to a saved visit
 F.cam = Cam([empty]); n = len(store.q("SELECT id FROM visits")); threading.Thread(target=F.run, daemon=True).start(); F.motion.set(); time.sleep(6)
 assert len(store.q("SELECT id FROM visits")) == n + 1 and F.moves == 1
+# the pretend button works in the dark, and the recorder notices a sudden stop
+F.test_until = 0; F.pause_until = 0; n = len(store.q("SELECT id FROM visits")); assert F.poke() is None; time.sleep(6)
+assert len(store.q("SELECT id FROM visits")) == n + 1
+from feeder import trail
+trail.step("looking for a bird"); trail.begin(); assert trail.crashes()[0]["step"] == "looking for a bird" and not trail.crashes()[0]["pi"]
+trail.step("stopped"); trail.begin(); assert len(trail.crashes()) == 1
+F.power_test(); assert not F.busy.locked()
+assert all(json.loads(p["why"])["score"] >= 0 for p in store.q("SELECT why FROM photos"))
 # settings refuse nonsense
 s = store.update_settings({"sleep_hour": 99, "watching": "yes", "evil": 1, "camera": {"wb": "purple", "ev": 9, "shutter": 1000}})
 assert s["sleep_hour"] == 24 and s["watching"] is True and "evil" not in s and s["camera"]["wb"] == "auto" and s["camera"]["ev"] == 3

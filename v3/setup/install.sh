@@ -62,7 +62,7 @@ RestartSec=10
 [Install]
 WantedBy=multi-user.target
 U
-sudo systemctl daemon-reload; sudo systemctl enable -q birdfeeder-v3; sudo systemctl restart birdfeeder-v3
+sudo systemctl daemon-reload; bash setup/steady.sh >/dev/null; sudo systemctl enable -q birdfeeder-v3; sudo systemctl restart birdfeeder-v3
 for i in $(seq 30); do curl -sf localhost/api/status >/dev/null && break; sleep 2; done
 curl -sf localhost/api/status >/dev/null || { echo "It did not start. See: journalctl -u birdfeeder-v3 -n 40"; exit 1; }
 echo; echo "The Pi thinks it is $(date "+%H:%M, %A")"; free -m | sed -n 1,2p; echo; echo "Done. Open http://birdfeeder.local  (or http://$(hostname -I | cut -d' ' -f1))"

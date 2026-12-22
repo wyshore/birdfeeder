@@ -36,6 +36,15 @@ def log_energy():
     _bad = True
 
 
+def volts():
+    """One quick battery reading for the crash recorder. None if the sensor isn't cooperating."""
+    try:
+        import smbus2
+        with _i2c, smbus2.SMBus(1) as bus:
+            v = _read(bus, *BATTERY); return round(v, 2) if v > 2 else None
+    except (ImportError, OSError): return None
+
+
 def percent(v):
     if v <= CURVE[0][0]: return 0
     for (a, pa), (b, pb) in zip(CURVE, CURVE[1:]):

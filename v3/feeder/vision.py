@@ -20,8 +20,8 @@ def _load():
         from ai_edge_litert.interpreter import Interpreter
     except ImportError:
         from tflite_runtime.interpreter import Interpreter
-    _det = Interpreter(str(M / "detector.tflite"), num_threads=2); _det.allocate_tensors()
-    _sp = Interpreter(str(M / "species.tflite"), num_threads=2); _sp.allocate_tensors()
+    _det = Interpreter(str(M / "detector.tflite"), num_threads=1); _det.allocate_tensors()
+    _sp = Interpreter(str(M / "species.tflite"), num_threads=1); _sp.allocate_tensors()
     labels = (M / "species_labels.txt").read_text().splitlines()
     # Only birds that turn up around the Lower Mainland, so it can't guess a vulture.
     _groups = [(c[0], [i for i, l in enumerate(labels) if any(n in l for n in c[4])]) for c in CATALOG]
@@ -45,7 +45,8 @@ def find(im):
     boxes = next(o for o in out if o.ndim == 2)
     flat = [o for o in out if o.ndim == 1]
     # Scores are the sorted 0..1 list; class ids are whole numbers.
-    scores = next(o for o in flat if o.max() <= 1 and o.min() >= 0 and np.any(o != np.round(o)))
+    scores = next((o for o in flat if o.max() <= 1 and o.min() >= 0 and np.any(o != np.round(o))), None)
+    if scores is None: return 0.0, None
     classes = next(o for o in flat if o is not scores)
     for s, c, (y0, x0, y1, x1) in zip(scores, classes, boxes):
         if int(c) in ANIMALS and MIN_AREA < (y1 - y0) * (x1 - x0) < .9:

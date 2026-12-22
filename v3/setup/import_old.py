@@ -31,10 +31,9 @@ def bring(files, t, species, uid):
         except ValueError: at = t + i * 5
         at += (hash(f.name) % 900) / 1000          # keeps file names unique when two share a second
         score, box = vision.find(im)
-        if score < store.settings["detect_min"]: box = None
-        if species and not box:
+        if species and (not box or score < store.settings["detect_min"]):
             if v.id is None: v.id = store.run("INSERT INTO visits(started,ended,kind,source) VALUES(?,?,'unknown','import')", at, at)
-            save_photo(im, v.id, at, 0, None)
+            save_photo(im, v.id, at, 0, None, why={"score": score, "box": box})
         else: v.add(im, at, score, box)
     vid = v.close()
     if species and vid:

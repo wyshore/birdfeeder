@@ -8,6 +8,7 @@ The Pi takes photos, filters out empty ones, names the birds and serves the app.
 | `bash setup/bring_photos.sh` | Copies old photos out of Firebase and sorts them |
 | `bash setup/save_power.sh` | Turns off HDMI, Bluetooth and other unused parts, then reboot |
 | `bash setup/update.sh` | Gets the latest version from GitHub and restarts |
+| `bash setup/steady.sh` | Lower power spikes, crash-proof logs, restart if frozen (install.sh runs it too) |
 | `bash setup/rollback.sh` | Puts the old system back |
 | `journalctl -u birdfeeder-v3 -f` | Shows what it's doing |
 

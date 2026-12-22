@@ -44,6 +44,13 @@ class PiCamera:
         self.cam.configure(self.cam.create_still_configuration(main={"size": FULL, "format": "BGR888"}))
         self._apply(); self.cam.start()
 
+    def rest(self):
+        """Sensor off between photos, so the camera and the bird detector never draw power together."""
+        self.cam.stop()
+
+    def wake(self):
+        self._apply(); self.cam.start()
+
     def grab(self):
         return Image.fromarray(self.cam.capture_array("main"))   # BGR888 is R,G,B in memory
 
@@ -73,7 +80,7 @@ class FakeCamera:
         self.files = sorted(Path(folder).glob("*.jpg")); self.live = False
 
     apply = lambda self: None
-    start_stills = lambda self: None
+    start_stills = rest = wake = lambda self: None
 
     def grab(self):
         return Image.open(random.choice(self.files)).convert("RGB")

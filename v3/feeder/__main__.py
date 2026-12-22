@@ -1,11 +1,11 @@
 """The whole feeder in one small program: python -m feeder"""
-import json, os, threading, time
+import json, os, signal, threading, time
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 import shutil
-from . import diag, power, store
+from . import diag, power, store, trail
 from .store import q, run, settings
 from .watch import Feeder
 
@@ -60,7 +60,16 @@ def energy():
 def workshop():
     left = max(0, round(feeder.test_until - time.monotonic()))
     return {**diag.system(), "moving": bool(feeder.pir and feeder.pir.value), "moves": feeder.moves, "last_move": feeder.last_move, "test_left": left,
-            "blocked": feeder.not_now(), "camera": "live view" if feeder.want_live else "taking photos" if feeder.busy.locked() else "off", "events": diag.events()}
+            "blocked": feeder.not_now(), "camera": "live view" if feeder.want_live else "taking photos" if feeder.busy.locked() else "off", "events": diag.events(), "crashes": trail.crashes()[:5]}
+
+
+def review():
+    """Every photo the models have judged, newest decision first, with their reasons."""
+    rows = q("""SELECT p.id, p.file, p.taken, p.why, p.verdict, v.id visit, v.kind, v.confirmed, s.name FROM photos p JOIN visits v ON v.id=p.visit
+      LEFT JOIN species s ON s.id=v.species WHERE p.why IS NOT NULL ORDER BY p.id DESC LIMIT 400""")
+    for r in rows: r["why"] = json.loads(r["why"])
+    tally = q("SELECT v.kind, sum(p.verdict=1) yes, sum(p.verdict=0) no FROM photos p JOIN visits v ON v.id=p.visit WHERE p.verdict IS NOT NULL GROUP BY v.kind")
+    return {"photos": rows, "tally": tally, "cutoff": settings["detect_min"], "names": {r["id"]: r["name"] for r in q("SELECT id, name FROM species")}}
 
 
 def edit_visit(vid, d):
@@ -79,6 +88,7 @@ def edit_visit(vid, d):
 def edit_photo(pid, d):
     p = q("SELECT p.*, v.species FROM photos p JOIN visits v ON v.id=p.visit WHERE p.id=?", pid)
     if not p: return {}
+    if d.get("verdict") in (0, 1, None) and "verdict" in d: run("UPDATE photos SET verdict=? WHERE id=?", d["verdict"], pid)
     if "fav" in d: run("UPDATE photos SET fav=? WHERE id=?", int(bool(d["fav"])), pid)
     if d.get("cover") and p[0]["species"]: run("UPDATE species SET cover=? WHERE id=?", pid, p[0]["species"])
     if d.get("delete"): store.delete_photo(pid)
@@ -116,8 +126,9 @@ class Web(BaseHTTPRequestHandler):
             top, _, rest = p.partition("/")
             keep = "private, max-age=31536000, immutable"
             if top == "api":
-                fn = {"status": status, "species": species, "energy": energy, "workshop": workshop, "visits": lambda: visits(a)}.get(rest)
+                fn = {"status": status, "species": species, "energy": energy, "workshop": workshop, "review": review, "journal": lambda: {"text": diag.journal()}, "visits": lambda: visits(a)}.get(rest)
                 if fn: return self.json(fn())
+                if rest.startswith("visit/"): return self.json(store.visit(int(rest[6:])) or {})
                 if rest.startswith("hours/"): return self.json(hours(rest[6:]))
                 return self.json({"error": "not found"}, 404)
             if top in ("thumb", "view", "photo"):
@@ -146,10 +157,11 @@ class Web(BaseHTTPRequestHandler):
                 return self.json(settings)
             if what == "test": feeder.test_until = time.monotonic() + 900; diag.log("watching for 15 minutes, even in the dark"); return self.json({"ok": True})
             if what == "check": return self.json(diag.sensor_check())
-            if what == "pretend": feeder.motion.set(); return self.json({"ok": True})
-            if what == "journal": return self.json({"text": diag.journal()})
+            if what == "pretend":
+                no = feeder.poke(); return self.json({"error": no} if no else {"ok": True}, 409 if no else 200)
+            if what == "powertest": threading.Thread(target=feeder.power_test, daemon=True).start(); return self.json({"ok": True})
             if what == "restart":
-                self.json({"ok": True}); diag.log("restarting"); threading.Timer(.5, os._exit, (1,)).start(); return
+                self.json({"ok": True}); diag.log("restarting"); trail.step("stopped"); threading.Timer(.5, os._exit, (1,)).start(); return
             if what == "rewrap": run("UPDATE species SET greeted=0"); return self.json({"ok": True})
             if what == "snap": return self.json(store.visit(feeder.take_photo()) or {})
             if what == "visit": return self.json(edit_visit(int(key), d))
@@ -171,6 +183,8 @@ class Web(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
+    trail.begin()
+    signal.signal(signal.SIGTERM, lambda *a: (trail.step("stopped"), os._exit(0)))
     srv = ThreadingHTTPServer(("0.0.0.0", int(os.environ.get("BIRD_PORT", 80))), Web)
     srv.daemon_threads = True
     threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 60}, daemon=True).start()

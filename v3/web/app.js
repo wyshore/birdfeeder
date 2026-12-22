@@ -64,23 +64,29 @@ const pages = {
       <section><h2>Details</h2><dl><dt>Last visitor</dt><dd>${S.last ? `${dayName(S.last)}, ${time(S.last)}` : "None yet"}</dd><dt>Daylight</dt><dd>${time(S.sunrise)} to ${time(S.sunset)}</dd><dt>Photos</dt><dd>${S.photos.toLocaleString()}</dd><dt>Space left</dt><dd>${S.free_gb} GB</dd></dl></section>`;
   },
   async workshop() {
-    let on = true, prev; leave = () => on = false;
+    let on = true, prev; jr = 0; leave = () => on = false;
     const tick = async () => {
       if (!on) return;
       try {
         const w = await get("workshop"); if (!on || !$("#w")) return;
         const cpu = prev ? Math.max(0, (w.cpu - prev.cpu) / (w.up - prev.up) * 100).toFixed(0) + "%" : "…"; prev = w;
         const rows = [["Movement right now", w.moving ? "Yes" : "No"], ["Movements since start", `${w.moves}${w.last_move ? `, last at ${time(w.last_move)}` : ""}`], ["Will it take photos?", w.blocked ? `No: ${w.blocked}` : "Yes"], ["Camera", w.camera], ...(w.test_left ? [["Night test", `${Math.ceil(w.test_left / 60)} min left`]] : []),
-          ["This program", `${cpu} of one CPU core, ${w.used_mb} MB`], ["Memory free", `${w.free_mb} MB`], ["Temperature", w.temp ? `${w.temp.toFixed(0)} °C` : "Unknown"], ["WiFi signal", w.wifi_dbm ? `${w.wifi_dbm} dBm` : "Unknown"], ["Supply voltage", w.power_low_now ? "Too low right now" : w.power_low_before ? "Dipped too low since it started" : "Fine"], ["Running for", w.up > 7200 ? `${(w.up / 3600).toFixed(1)} hours` : `${Math.round(w.up / 60)} minutes`]];
+          ["This program", `${cpu} of one CPU core, ${w.used_mb} MB`], ["Memory free", `${w.free_mb} MB`], ["Temperature", w.temp ? `${w.temp.toFixed(0)} °C` : "Unknown"], ["WiFi signal", w.wifi_dbm ? `${w.wifi_dbm} dBm` : "Unknown"], ["Low voltage warning", w.power_low_now ? "Yes, right now" : w.power_low_before ? "Yes, since it started" : "None (Pi Zeros may not report this)"], ["Pi has been on for", w.up > 7200 ? `${(w.up / 3600).toFixed(1)} hours` : `${Math.round(w.up / 60)} minutes`]];
         $("#w").innerHTML = rows.map(([a, b]) => `<dt>${a}</dt><dd>${esc(b)}</dd>`).join("");
+        $("#cr").innerHTML = w.crashes.length ? `<h2>Sudden stops</h2><ul class="log">${w.crashes.map(c => `<li>${c.t ? short(c.t) + ", " + time(c.t) : ""}: ${c.pi ? "the whole Pi went down" : "the program crashed"} during <b>${esc(c.step)}</b>${c.volts ? `, battery ${c.volts.toFixed(2)} V` : ""}${c.free ? `, ${c.free} MB free` : ""}</li>`).join("")}</ul>` : "";
+        if (jr && Date.now() - jr > 6000) { jr = Date.now(); showLog(); }
         $("#ev").innerHTML = w.events.map(e => `<li><span class="soft">${date(e[0]).toLocaleTimeString()}</span> ${esc(e[1])}</li>`).join("");
       } catch { }
       setTimeout(tick, 2000);
     };
     setTimeout(tick);
     return `<h1>Workshop</h1><p class="soft" style="margin-top:8px">Updates every 2 seconds while this page is open.</p><dl id="w"></dl>
-      <div class="row" style="margin-top:22px"><button id="test">Watch for 15 minutes</button><button id="pretend">Pretend something moved</button><button id="check">Check battery sensor</button><button id="journal">Show service log</button><button id="restart">Restart feeder program</button></div>
-      <div id="out" style="margin-top:16px"></div><section><h2>What it's been doing</h2><ul class="log" id="ev"></ul></section>`;
+      <div class="row" style="margin-top:22px"><button id="test">Watch for 15 minutes</button><button id="pretend">Pretend something moved</button><button id="powertest">Power test (30 s)</button><button id="check">Check battery sensor</button><a class="btn" href="#review">Review bird detection</a><button id="journal">Show service log</button><button id="restart">Restart feeder program</button></div>
+      <section id="cr"></section><div id="out" style="margin-top:16px"></div><section><h2>What it's been doing</h2><ul class="log" id="ev"></ul></section>`;
+  },
+  async review() {
+    RV = await get("review"); setTimeout(drawReview);
+    return `<a href="#workshop" class="btn">Back to the workshop</a><h1 style="margin-top:18px">Detection review</h1><p class="soft" style="margin-top:8px;max-width:60ch">What the models saw in each photo. A solid box counted as a bird. A dashed one was the best idea, but too weak to count. Marking Right or Wrong only keeps score. To fix a photo, tap it.</p><div id="rv"></div>`;
   },
   async gift() {
     const g = S.settings.gift;
@@ -89,6 +95,19 @@ const pages = {
       <section><h2>Re-wrap the surprise</h2><p class="soft" style="max-width:52ch;margin:8px 0 14px">Makes every "New in the bird book" celebration play again. Do this last, after testing.</p><button id="rewrap">Re-wrap it</button></section>`;
   }
 };
+let jr = 0;      // when the service log was last refreshed, 0 when it's closed
+async function showLog() { const r = await get("journal"), p = $("#out pre"); if (!jr) return; if (p) { p.textContent = r.text; } else $("#out").innerHTML = `<h2>Service log</h2><pre>${esc(r.text)}</pre>`; const e = $("#out pre"); e.scrollTop = e.scrollHeight; }
+let RV = null, rf = "all";
+function drawReview() {
+  const { photos, tally, cutoff, names: n } = RV, kinds = { all: "All", bird: "Named", unknown: "Not sure", empty: "Nobody home", close: "Close calls" };
+  const pick = { all: () => 1, bird: p => p.kind === "bird", unknown: p => p.kind === "unknown", empty: p => p.kind === "empty", close: p => Math.abs(p.why.score - cutoff) < .1 };
+  const say = { bird: "Named birds", unknown: "Not sure", empty: "Nobody home" };
+  $("#rv").innerHTML = `${tally.length ? `<div class="tally">${tally.map(t => `<span>${say[t.kind]}: <b>${Math.round(t.yes / (t.yes + t.no) * 100)}%</b> right, ${t.yes + t.no} checked</span>`).join("")}</div>` : ""}
+    <div class="pick">${Object.entries(kinds).map(([k, l]) => `<button data-rf="${k}" aria-pressed="${rf === k}">${l} (${photos.filter(pick[k]).length})</button>`).join("")}</div>
+    <div class="rgrid">${photos.filter(pick[rf]).map(p => { const b = p.why.box, hit = p.why.score >= cutoff; return `<article><button class="rpic" data-open="${p.visit}" aria-label="Open photo"><img loading="lazy" src="/view/${esc(p.file)}" alt="">${b ? `<i class="${hit ? "" : "weak"}" style="left:${b[0] * 100}%;top:${b[1] * 100}%;width:${(b[2] - b[0]) * 100}%;height:${(b[3] - b[1]) * 100}%"></i>` : ""}</button>
+      <b>${esc(p.name || (p.kind === "empty" ? "Nobody home" : "Not sure who"))}${p.confirmed ? " (you said so)" : ""}</b><small>${short(p.taken)}, ${time(p.taken)}</small><small>${b ? `Bird here: ${Math.round(p.why.score * 100)}%, needs ${Math.round(cutoff * 100)}%` : "Saw nothing bird-like"}</small>${p.why.names?.length ? `<small>${p.why.names.map(g => `${esc(n[g[0]] || g[0])} ${Math.round(g[1] * 100)}%`).join(", ")}</small>` : ""}
+      <div class="row"><button data-ok="1" data-p="${p.id}" aria-pressed="${p.verdict === 1}">Right</button><button data-ok="0" data-p="${p.id}" aria-pressed="${p.verdict === 0}">Wrong</button></div></article>`; }).join("") || "<p>Nothing here yet.</p>"}</div>`;
+}
 async function list(kind, fav) {
   const vs = shown = await get(fav ? "visits?fav=1&n=200" : `visits?kind=${encodeURIComponent(kind)}&n=200`);
   const empty = kind === "empty";
@@ -189,7 +208,7 @@ async function show() {
     S = await get("status"); if (!birds.length) birds = await get("species");
     const html = await pages[fn](rest, new URLSearchParams(qs)); if (my !== turn) return;
     main.innerHTML = html;
-    if (!welcome(S.settings.gift) && fn !== "gift" && fn !== "live") greet();
+    if (!welcome(S.settings.gift) && !["gift", "live", "workshop", "review"].includes(fn)) greet();
   } catch (e) {
     if (my !== turn) return; console.error(e);
     main.innerHTML = `<h1>Can't reach the feeder</h1><p style="margin:12px 0 18px;max-width:46ch">Check that this device is on the home WiFi. The feeder also switches its WiFi off late at night, and stops when its battery is empty.</p><button class="main" id="retry">Try again</button>`;
@@ -199,6 +218,9 @@ const guard = f => async e => { try { await f(e); } catch (x) { console.error(x)
 document.addEventListener("click", guard(async e => {
   const b = e.target.closest("button"); if (!b) return; const d = b.dataset;
   if (d.go) location.hash = d.go;
+  else if (d.rf) { rf = d.rf; drawReview(); }
+  else if (d.open) { const v = await get("visit/" + d.open); shown = [v]; openVisit(v); }
+  else if (d.ok) { const p = RV.photos.find(x => x.id == d.p), to = p.verdict === +d.ok ? null : +d.ok; await post("photo/" + p.id, { verdict: to }); RV = await get("review"); const y = scrollY; drawReview(); scrollTo(0, y); }
   else if (d.visit) openVisit(shown.find(v => v.id == d.visit));
   else if ("close" in d) b.closest("dialog").close();
   else if (d.step) step(+d.step);
@@ -221,9 +243,10 @@ document.addEventListener("click", guard(async e => {
   else if (b.id === "snap") { b.disabled = true; b.textContent = "Taking it…"; try { const v = await post("snap"); shown = [v]; openVisit(v); } finally { b.disabled = false; b.textContent = "Take a photo"; } }
   else if (b.id === "more") { const old = shown.filter(v => v.kind === "bird"), v = await get(`visits?n=80&before=${old.at(-1).started}`); shown.push(...v); $("#days").innerHTML = days(old.concat(v)); if (v.length < 80) b.remove(); }
   else if (b.id === "test") { await post("test"); toast("Watching for 15 minutes. Photos without a bird go to Nobody home."); }
-  else if (b.id === "pretend") { await post("pretend"); toast("Told it something moved"); }
-  else if (b.id === "check") { b.disabled = true; try { const r = await post("check"); $("#out").innerHTML = `<h2>Battery sensor</h2><ul class="log">${r.map(x => `<li>${x.ok ? "✓" : "✗"} ${esc(x.text)}</li>`).join("")}</ul>`; } finally { b.disabled = false; } }
-  else if (b.id === "journal") { const r = await post("journal"); $("#out").innerHTML = `<h2>Service log</h2><pre>${esc(r.text)}</pre>`; }
+  else if (b.id === "pretend") { await post("pretend"); toast("Taking photos now, whatever the time"); }
+  else if (b.id === "check") { b.disabled = true; jr = 0; try { const r = await post("check"); $("#out").innerHTML = `<h2>Battery sensor</h2><ul class="log">${r.map(x => `<li>${x.ok ? "✓" : "✗"} ${esc(x.text)}</li>`).join("")}</ul>`; } finally { b.disabled = false; } }
+  else if (b.id === "journal") { jr = Date.now(); $("#out").innerHTML = ""; await showLog(); }
+  else if (b.id === "powertest") { if (confirm("This works the Pi hard for 30 seconds and may make it restart. Go ahead?")) { await post("powertest"); toast("Power test started. Watch the list below."); } }
   else if (b.id === "restart") { await post("restart"); toast("Restarting. Give it 20 seconds."); }
   else if (b.id === "rewrap") { await post("rewrap"); birds = []; toast("Wrapped. Close the app now, or you'll open it again."); }
   else if (b.id === "preview") { const f = $("#gift"); welcome({ title: f.elements.title.value, message: f.elements.message.value }, true); }

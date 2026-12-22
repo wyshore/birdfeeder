@@ -94,6 +94,9 @@ _db = sqlite3.connect(DATA / "birds.db", check_same_thread=False)
 _db.row_factory = sqlite3.Row
 _db.execute("PRAGMA journal_mode=WAL"); _db.execute("PRAGMA synchronous=NORMAL")
 _db.executescript(SCHEMA)
+_have = {r[1] for r in _db.execute("PRAGMA table_info(photos)")}
+for _c, _t in (("why", "TEXT"), ("verdict", "INTEGER")):      # what the models thought, and whether a person agreed
+    if _c not in _have: _db.execute(f"ALTER TABLE photos ADD COLUMN {_c} {_t}")
 CATALOG = json.loads((Path(__file__).parent / "species.json").read_text())
 _db.executemany("INSERT INTO species(id,name,sci,about) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET sci=excluded.sci, about=excluded.about",
                 [c[:4] for c in CATALOG])
@@ -166,6 +169,7 @@ def delete_visit(vid):
 def tidy():
     """Throw away old empty frames. Anything with a bird in it is never deleted automatically."""
     old = time.time() - settings["keep_empty_days"] * 86400
-    for v in q("SELECT id FROM visits WHERE kind='empty' AND confirmed=0 AND started<?", old):
-        delete_visit(v["id"])
+    for v in q("SELECT v.id, p.file FROM visits v JOIN photos p ON p.visit=v.id WHERE v.kind='empty' AND v.confirmed=0 AND v.started<?", old):
+        f = VIEWS / v["file"]
+        if not f.exists() or f.stat().st_mtime < old: delete_visit(v["id"])      # imported photos get their full stay too
     run("DELETE FROM energy WHERE t<?", time.time() - 90 * 86400)
