@@ -91,7 +91,7 @@ class Feeder:
         self.frame, self.frame_no, self.cond = None, 0, threading.Condition()
         self.viewers, self.live_until = 0, 0
         self.pir = None
-        self.pause_until = 0
+        self.pause_until = self.test_until = 0
         self.awake_until = time.monotonic() + 900   # reachable for 15 minutes after every start
 
     # ---- motion ----
@@ -103,7 +103,7 @@ class Feeder:
         threading.Thread(target=self._chores, daemon=True).start()
         while True:
             self.motion.wait(); self.motion.clear()
-            if not settings["watching"] or not power.daylight() or power.low() or self.want_live or time.monotonic() < self.pause_until:
+            if not settings["watching"] or not (power.daylight() or time.monotonic() < self.test_until) or power.low() or self.want_live or time.monotonic() < self.pause_until:
                 continue
             try:
                 self.capture_visit()
@@ -126,7 +126,7 @@ class Feeder:
                     time.sleep(max(0, (settings["photo_gap"] if box else .7) - (time.time() - t)))
             finally:
                 self.cam.stop()
-        visit.close()
+        visit.close(); os.sync()      # onto the card now, in case the battery dies
         if not hits:
             self.pause_until = time.monotonic() + 10    # false alarm: take a breath
 

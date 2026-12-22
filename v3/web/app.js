@@ -60,6 +60,7 @@ const pages = {
       <label class="switch"><span><b>Watch for birds</b><br><span class="soft">Takes photos when something lands, during daylight.</span></span><input type="checkbox" data-set="watching" ${S.settings.watching ? "checked" : ""}></label>
       <label class="switch"><span><b>Late-night sleep</b><br><span class="soft">Turns WiFi off from 11 pm until just before sunrise to save battery. The feeder can't be reached during that time.</span></span><input type="checkbox" data-set="night_wifi_off" ${S.settings.night_wifi_off ? "checked" : ""}></label>
       </section>
+      ${S.daylight ? "" : `<section><h2>Try the motion sensor</h2><p class="soft" style="margin:8px 0 14px;max-width:52ch">After dark the feeder ignores movement. This makes it watch for 15 minutes anyway.</p><button id="test">Watch for 15 minutes</button></section>`}
       <section><h2>Details</h2><dl><dt>Last visitor</dt><dd>${S.last ? `${dayName(S.last)}, ${time(S.last)}` : "None yet"}</dd><dt>Daylight</dt><dd>${time(S.sunrise)} to ${time(S.sunset)}</dd><dt>Photos</dt><dd>${S.photos.toLocaleString()}</dd><dt>Space left</dt><dd>${S.free_gb} GB</dd></dl></section>`;
   },
   async gift() {
@@ -200,6 +201,7 @@ document.addEventListener("click", guard(async e => {
   else if (b.id === "stop") stopLive();
   else if (b.id === "snap") { b.disabled = true; b.textContent = "Taking it…"; try { const v = await post("snap"); shown = [v]; openVisit(v); } finally { b.disabled = false; b.textContent = "Take a photo"; } }
   else if (b.id === "more") { const old = shown.filter(v => v.kind === "bird"), v = await get(`visits?n=80&before=${old.at(-1).started}`); shown.push(...v); $("#days").innerHTML = days(old.concat(v)); if (v.length < 80) b.remove(); }
+  else if (b.id === "test") { await post("test"); toast("Watching for 15 minutes"); }
   else if (b.id === "rewrap") { await post("rewrap"); birds = []; toast("Wrapped. Close the app now, or you'll open it again."); }
   else if (b.id === "preview") { const f = $("#gift"); welcome({ title: f.elements.title.value, message: f.elements.message.value }, true); }
 }));

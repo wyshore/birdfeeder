@@ -42,6 +42,7 @@ def bring(files, t, species, uid):
     done.add(uid); done_file.write_text(json.dumps(sorted(done)))
 
 
+if sys.argv[1] == "--settings-only": salvage = Path("/nonexistent")
 dump = json.loads((salvage / "firestore.json").read_text()) if (salvage / "firestore.json").exists() else {}
 birds = {b["_id"]: b.get("commonName") for b in dump.get("catalog/birds/data", [])}
 rows = [(d, p) for p in ("logs/motion_captures/data", "logs/snapshots/data") for d in dump.get(p, [])]
@@ -51,10 +52,12 @@ for n, (d, p) in enumerate(rows, 1):
     try: bring([salvage / "files" / Path(x).name for x in paths if x], when(d.get("timestamp")), name, f"{p}/{d['_id']}")
     except Exception as e: print(f"  skipped {d['_id']}: {e!r}")
     if n % 20 == 0: print(f"  sorted {n} of {len(rows)}", flush=True)
-for m in sorted((old / "upload_queue").glob("*.meta.json")):      # taken but never uploaded
-    try:
-        d = json.loads(m.read_text()); bring([m.parent / f for f in d.get("files", [])], when(d.get("timestamp")), None, "queue/" + m.name)
-    except (ValueError, OSError) as e: print(f"  skipped {m.name}: {e}")
+queue = {}      # taken but never uploaded. Grouped by name, because a power cut can leave the visit's own record empty.
+if sys.argv[1] != "--settings-only":
+    for f in sorted((old / "upload_queue").glob("inst_*_p*.jpg")): queue.setdefault(f.name.rsplit("_p", 1)[0], []).append(f)
+for inst, files in queue.items():
+    try: bring(files, datetime.strptime(inst, "inst_%Y%m%d_%H%M%S").timestamp(), None, "queue/" + inst)
+    except Exception as e: print(f"  skipped {inst}: {e!r}")
 for d in dump.get("logs/energy/data", []):
     t, b = when(d.get("timestamp")), (d.get("battery") or {}).get("voltage")
     if t and b and t > time.time() - 90 * 86400: store.run("INSERT OR IGNORE INTO energy VALUES(?,?,?)", t, b, (d.get("solar") or {}).get("voltage") or 0)

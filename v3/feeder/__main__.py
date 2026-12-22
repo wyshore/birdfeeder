@@ -138,6 +138,7 @@ class Web(BaseHTTPRequestHandler):
                 store.update_settings(d)
                 if "camera" in d and feeder.want_live: feeder.cam.apply()
                 return self.json(settings)
+            if what == "test": feeder.test_until = time.monotonic() + 900; return self.json({"ok": True})
             if what == "rewrap": run("UPDATE species SET greeted=0"); return self.json({"ok": True})
             if what == "snap": return self.json(store.visit(feeder.take_photo()) or {})
             if what == "visit": return self.json(edit_visit(int(key), d))
