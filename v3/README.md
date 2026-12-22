@@ -15,7 +15,8 @@ The Pi takes photos, filters out empty ones, names the birds and serves the app.
 **Phone:** open the address, then Share > Add to Home Screen. **Welcome note:** add `#gift` to the address. **Debug page:** add `#workshop`.
 
 ## How it works
-- `feeder/watch.py`: motion starts a quick burst (up to 15 photos, about one a second) held in memory. Once it ends, a second worker sorts it: empties are dropped, every photo with a bird is kept as one visit.
+- `feeder/watch.py`: the motion sensor wakes the camera, and the picture decides the rest. Frames are kept only if something changed, and a burst ends when the scene goes still. Every photo with a bird is kept as one visit.
+- `feeder/brain.py`: runs recognition in a separate process that is frozen whenever a burst is being taken, so the two never draw power together.
 - `feeder/vision.py`: a quick SSD check rules out empty photos, EfficientDet-Lite1 confirms animals, then an iNaturalist MobileNet names them from 32 local species. Unsure ones go to "Who's this?".
 - `feeder/power.py`: battery readings, daylight hours, late-night WiFi rest.
 - `feeder/__main__.py`: the web server. `web/`: the app, no build step.

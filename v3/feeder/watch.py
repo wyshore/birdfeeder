@@ -1,10 +1,12 @@
-"""Shoot first, sort later. The motion sensor starts a quick burst; once the birds have gone, a second worker
-looks through the burst, throws out empty photos and works out who came."""
-import collections, json, os, shutil, threading, time
+"""The motion sensor only wakes the camera. The pictures decide the rest: a frame is kept only if something in it has
+changed, and a burst ends when the scene goes still. Recognition runs afterwards, frozen whenever the camera is on."""
+import json, os, shutil, threading, time
 from datetime import datetime
 from pathlib import Path
+import numpy as np
 from PIL import Image
 from . import trail, vision, power
+from .brain import Brain
 from .camera import open_camera
 from .diag import log
 from .store import DATA, PHOTOS, VIEWS, THUMBS, q, run, settings, tidy
@@ -16,19 +18,20 @@ WAIT_MAX = 150      # photos allowed to queue up before new bursts wait
 RAM, CARD = Path(os.environ.get("BIRD_RAM", "/dev/shm/birdfeeder")), DATA / "waiting"
 
 
-def shrink(im, size=1600):
-    k = min(1, size / max(im.size))
-    return im.resize((round(im.width * k), round(im.height * k)), Image.BILINEAR, reducing_gap=2)
+brain = Brain()
 
 
-def open_half(path):
-    """Opens a big photo at half size. JPEGs can do that directly, which is several times faster than shrinking later."""
-    im = Image.open(path); im.draft("RGB", (2304, 1296))
-    return im.convert("RGB")
+class Scenes:
+    """What the feeder looks like with nobody home. Learned from photos the detector found clearly empty."""
+    def __init__(self): self.known = ()      # replaced, never changed, so two threads can share it
 
+    def empty(self, mark):
+        if not any(vision.same_scene(mark, m) for m in self.known): return False
+        # Follow slow changes in daylight. A bird is far too big a jump to sneak in this way.
+        if not any(vision.same_scene(mark, m, 6) for m in self.known): self.add(mark)
+        return True
 
-def open_tiny(path):
-    im = Image.open(path); im.draft("RGB", (576, 324)); return im
+    def add(self, mark): self.known = (self.known + (mark,))[-8:]
 
 
 def write_jpeg(im, path, taken):
@@ -38,50 +41,36 @@ def write_jpeg(im, path, taken):
 
 class Visit:
     """Turns the photo files of one burst into a visit."""
-    def __init__(self, source="motion", seen=None):
-        self.seen = collections.deque(maxlen=6) if seen is None else seen      # fingerprints of scenes known to be empty
-        self.skipped = 0
+    def __init__(self, source="motion", scenes=None):
+        self.scenes, self.skipped = scenes or Scenes(), 0
         self.source, self.id, self.names, self.empty, self.found = source, None, [], None, []
 
-    def look(self, path, taken, always=False):
+    def look(self, path, taken, always=False, mark=None):
         """Judge one photo. always=True keeps it even without a bird (someone already named it, or pressed the shutter)."""
-        mark = vision.scene(open_tiny(path))
-        if not always and any(vision.same_scene(mark, m) for m in self.seen):
-            self.skipped += 1
-            if self.empty is None: self.empty = (shrink(open_half(path)), taken, {"score": 0, "box": None, "same": True})
-            return False
-        im = open_half(path)
-        score, box = vision.find(im)
-        if score < .1: self.seen.append(mark)      # only when it's clearly empty, so a near miss is never copied to the next photo
-        if not box or score < settings["detect_min"]:
-            why = {"score": score, "box": box}
-            if not always:
-                if self.empty is None or score > self.empty[2]["score"]: self.empty = (shrink(im), taken, why)
-                return False
-            box, names = None, None
-        else:
-            names = vision.name(im, box)
-            why = {"score": score, "box": box, "names": [[k, round(names[k], 3)] for k in sorted(names, key=names.get, reverse=True)[:3]]}
+        if mark is not None and not always and self.scenes.empty(mark):
+            self.skipped += 1; return False
         name = datetime.fromtimestamp(taken).strftime("%Y%m%d_%H%M%S_") + f"{int(taken * 1000) % 1000:03d}.jpg"
-        self._small(im, name, box)
-        self.found.append((Path(path), name, taken, score, box, why, names))
-        return bool(box)
-
-    def _small(self, im, name, box):
-        shrink(im).save(VIEWS / name, quality=82)
-        area = vision.square(im.size, box, 1.5) if box else ((im.width - im.height) // 2, 0, (im.width + im.height) // 2, im.height)
-        im.resize((420, 420), Image.BILINEAR, box=area, reducing_gap=2).save(THUMBS / name, quality=80)
+        r = brain.ask(path=str(path), name=name, always=always, save=self.empty is None, min=settings["detect_min"], views=str(VIEWS), thumbs=str(THUMBS))
+        score, box, names = r["score"], r["box"], r["names"]
+        why = {"score": score, "box": box}
+        if not r["hit"] and not always:
+            if self.empty is None: self.empty = (name, taken, why)
+            if score < .1 and mark is not None: self.scenes.add(mark)      # only when clearly empty, so a near miss is never learned
+            return False
+        if names: why["names"] = [[k, round(names[k], 3)] for k in sorted(names, key=names.get, reverse=True)[:3]]
+        self.found.append((Path(path), name, taken, score, box if r["hit"] else None, why, names))
+        return r["hit"]
 
     def close(self, move=True):
         """File everything. Nothing is recorded until here, so a crash halfway just means the burst is looked at again."""
         if not self.found:
             if not self.empty: return None
-            im, t, why = self.empty
-            name = datetime.fromtimestamp(t).strftime("%Y%m%d_%H%M%S_") + f"{int(t * 1000) % 1000:03d}.jpg"
-            self._small(im, name, None)
+            name, t, why = self.empty
             vid = run("INSERT INTO visits(started,ended,kind,source) VALUES(?,?,'empty',?)", t, t, self.source)
             run("INSERT OR IGNORE INTO photos(visit,taken,file,why) VALUES(?,?,?,?)", vid, t, name, json.dumps(why))
             return vid
+        if self.empty and all(f[1] != self.empty[0] for f in self.found):      # not needed after all
+            (VIEWS / self.empty[0]).unlink(missing_ok=True); (THUMBS / self.empty[0]).unlink(missing_ok=True)
         self.id = run("INSERT INTO visits(started,ended,kind,source) VALUES(?,?,'unknown',?)", self.found[0][2], self.found[-1][2], self.source)
         for path, name, taken, score, box, why, names in self.found:
             if not move:
@@ -132,7 +121,7 @@ class Feeder:
         self.frame, self.frame_no, self.cond = None, 0, threading.Condition()
         self.viewers, self.live_until = 0, 0
         self.pir = None
-        self.seen = collections.deque(maxlen=6)
+        self.scenes = Scenes()
         self.pause_until = self.test_until = 0
         self.moves, self.last_move, self.forced = 0, None, False
         self.awake_until = time.monotonic() + 900   # reachable for 15 minutes after every start
@@ -178,36 +167,41 @@ class Feeder:
         return sum(1 for d in (RAM, CARD) for _ in d.glob("*/*.jpg"))
 
     def burst(self, forced=False):
-        self.quiet.clear()
+        self.quiet.clear(); brain.freeze()
         try: self._burst(forced)
-        finally: self.quiet.set(); self.work.set()
+        finally: brain.thaw(); self.quiet.set(); self.work.set()
 
     def _burst(self, forced):
-        """Photos as fast as the camera allows, until the movement stops. No detection here at all."""
         room = shutil.disk_usage(RAM.parent).free > 80e6 and sum(f.stat().st_size for f in RAM.glob("*/*.jpg")) < 50e6
         t0 = time.time(); d = (RAM if room else CARD) / f"{t0:.3f}"; d.mkdir(parents=True)
-        least = 5 if forced else 3
-        n, still = 0, time.monotonic()
+        n = still = same = 0; last = None
         with self.busy:
             trail.step("taking a burst of photos", power.volts())
             self.cam.start_stills()
             try:
                 time.sleep(.5)      # let the exposure settle
-                while n < settings["burst_max"] and not self.want_live:
+                while n < settings["burst_max"] and time.time() - t0 < 40 and not self.want_live:
                     t = time.time(); im = self.cam.grab()
-                    write_jpeg(im, d / f"{t:.3f}.jpg", t); im = None; n += 1
-                    if self.pir and self.pir.value: still = time.monotonic()
-                    if n >= least and time.monotonic() - still > 1.5: break
-                    time.sleep(max(0, settings["burst_gap"] - (time.time() - t)))
+                    mark = vision.scene(im.reduce(8))
+                    # Nothing new: it matches the empty feeder, or it's a copy of the photo just taken.
+                    if not forced and (self.scenes.empty(mark) or (last is not None and vision.same_scene(mark, last, 8))):
+                        same += 1; still += 1
+                    else:
+                        write_jpeg(im, d / f"{t:.3f}.jpg", t); np.save(d / f"{t:.3f}.npy", mark); last = mark; n += 1; still = 0
+                    im = None
+                    if still >= 4 or (forced and n >= 5): break      # four still frames in a row: whoever it was has gone, or was never there
+                    time.sleep(max(0, (.4 if still else settings["burst_gap"]) - (time.time() - t)))
             finally: self.cam.stop()
-        (d / "done").touch(); trail.step("idle")
-        log(f"took {n} photos in {time.time() - t0:.0f} seconds")
-        self.pause_until = time.monotonic() + (3 if n >= settings["burst_max"] else 0)
+        trail.step("idle"); took = time.time() - t0
+        if not n:
+            shutil.rmtree(d, ignore_errors=True); log(f"false alarm: nothing changed in the picture ({took:.0f} seconds)")
+            self.pause_until = time.monotonic() + 5; return
+        (d / "done").touch()
+        log(f"took {n} photos in {took:.0f} seconds" + (f", skipped {same} that hadn't changed" if same else ""))
+        self.pause_until = time.monotonic() + 3
 
     # ---- sorting them ----
     def _sorter(self):
-        try: os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), 10)      # the app and the camera come first
-        except OSError: pass
         while True:
             self.work.wait(); self.work.clear()
             while True:
@@ -222,16 +216,18 @@ class Feeder:
         tries = d / "tries"; n = len(tries.read_text()) if tries.exists() else 0
         if n >= 2: log("skipped a burst that failed twice"); return shutil.rmtree(d, ignore_errors=True)
         tries.write_text("x" * (n + 1))
-        t0, v, files = time.time(), Visit(seen=self.seen), sorted(d.glob("*.jpg"))
+        t0, v, files = time.time(), Visit(scenes=self.scenes), sorted(d.glob("*.jpg"))
+        trail.step("looking for birds in photos")      # once per burst: forcing this onto the card for every photo was slow
         for f in files:
-            self.quiet.wait()
             while self.want_live: time.sleep(1)      # one demanding job at a time
-            trail.step("looking for birds in a photo")
-            try: v.look(f, float(f.stem))
+            self.quiet.wait()
+            try: mark = np.load(f.with_suffix(".npy"))
+            except (OSError, ValueError): mark = None
+            try: v.look(f, float(f.stem), mark=mark)
             except (OSError, ValueError) as e: log(f"unreadable photo skipped: {e}")
         vid = v.close(); os.sync(); shutil.rmtree(d, ignore_errors=True); trail.step("idle")
         r = q("SELECT s.name FROM visits v JOIN species s ON s.id=v.species WHERE v.id=?", vid) if vid else []
-        log(f"sorted {len(files)} photos in {time.time() - t0:.0f} seconds ({v.skipped} unchanged): " + (f"{len(v.found)} with a bird, {r[0]['name'] if r else 'not sure who'}" if v.found else "nobody there"))
+        log(f"sorted {len(files)} photos in {time.time() - t0:.0f} seconds" + (f" ({v.skipped} unchanged)" if v.skipped else "") + ": " + (f"{len(v.found)} with a bird, {r[0]['name'] if r else 'not sure who'}" if v.found else "nobody there"))
 
     def take_photo(self):
         """The shutter button: works with or without the live view."""

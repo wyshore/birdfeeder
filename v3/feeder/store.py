@@ -98,7 +98,7 @@ _db.executescript(SCHEMA)
 _have = {r[1] for r in _db.execute("PRAGMA table_info(photos)")}
 for _c, _t in (("why", "TEXT"), ("verdict", "INTEGER")):      # what the models thought, and whether a person agreed
     if _c not in _have: _db.execute(f"ALTER TABLE photos ADD COLUMN {_c} {_t}")
-CATALOG = json.loads((Path(__file__).parent / "species.json").read_text())
+from .vision import CATALOG  # noqa: E402
 _db.executemany("INSERT INTO species(id,name,sci,about) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET sci=excluded.sci, about=excluded.about",
                 [c[:4] for c in CATALOG])
 _db.commit()

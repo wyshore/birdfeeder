@@ -1,9 +1,10 @@
 """Small on-device models: a quick 'could there be an animal?', a careful second look, then 'which bird is it?'."""
-import threading
+import json, threading
 from pathlib import Path
 import numpy as np
 from PIL import Image
-from .store import CATALOG, settings
+
+CATALOG = json.loads((Path(__file__).parent / "species.json").read_text())
 
 M = Path(__file__).resolve().parent.parent / "models"
 ANIMALS = {15, 16, 17, 18, 19, 20, 21, 22, 23}  # COCO bird, cat, dog... A bird up close often scores as "bear".
@@ -69,7 +70,7 @@ def scene(im):
 
 def same_scene(a, b, limit=12):
     """True if no patch of the picture has really changed. Empty scenes differ by about 5, a bird arriving by 50 or more."""
-    d = np.abs(a - b).cumsum(0).cumsum(1); d = np.pad(d, ((1, 0), (1, 0)))
+    d = np.abs(a - b).astype(np.float64).cumsum(0).cumsum(1); d = np.pad(d, ((1, 0), (1, 0)))
     return float((d[4:, 4:] - d[:-4, 4:] - d[4:, :-4] + d[:-4, :-4]).max()) / 16 < limit
 
 
@@ -98,6 +99,7 @@ def name(im, box):
 
 def decide(per_photo):
     """Combine every photo of a visit. Returns (kind, species, score, top guesses)."""
+    from .store import settings      # here, so the recognition process never opens the database
     if not per_photo:
         return "unknown", None, 0.0, []
     # The clearest looks count most: a face-on photo beats three of its tail.
