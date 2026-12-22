@@ -14,13 +14,29 @@ const best = v => v.photos.reduce((a, p) => (p.fav - a.fav || p.score - a.score)
 let S = {}, birds = [], shown = [], leave = null, turn = 0;
 const names = () => Object.fromEntries(birds.map(b => [b.id, b.name]));
 
-const tile = v => { const p = best(v); return p ? `<button class="tile" data-visit="${v.id}"><span class="pic"><img loading="lazy" src="/thumb/${esc(p.file)}" alt="">${v.photos.some(p => p.fav) ? '<i class="heart">♥</i>' : ""}${v.photos.length > 1 ? `<i>${v.photos.length}</i>` : ""}</span><b>${esc(v.name || (v.kind === "empty" ? "Nobody home" : "Who's this?"))}</b><small>${time(v.started)}</small></button>` : ""; };
+// A visit with several photos shows the best one big and the others underneath, so it's clear there's more to see.
+const tile = v => {
+  const p = best(v), rest = v.photos.filter(x => x !== p), more = rest.length - 3; if (!p) return "";
+  return `<button class="tile" data-visit="${v.id}"><span class="pic"><img loading="lazy" src="/thumb/${esc(p.file)}" alt="">${v.photos.some(p => p.fav) ? '<i class="heart">♥</i>' : ""}${v.kind === "bird" && !v.confirmed ? "<i>New</i>" : ""}</span>
+    ${rest.length ? `<span class="more">${rest.slice(0, 3).map((x, k) => `<span><img loading="lazy" src="/thumb/${esc(x.file)}" alt="">${k === 2 && more > 0 ? `<em>+${more}</em>` : ""}</span>`).join("")}</span>` : ""}
+    <b>${esc(v.name || (v.kind === "empty" ? "Nobody home" : "Who's this?"))}</b><small>${time(v.started)}${v.photos.length > 1 ? `, ${v.photos.length} photos` : ""}</small></button>`;
+};
 const byDay = vs => { const g = new Map(); vs.forEach(v => g.set(dayKey(v.started), [...(g.get(dayKey(v.started)) || []), v])); return [...g.values()]; };
 const days = vs => byDay(vs).map(d => `<section><h2>${dayName(d[0].started)}</h2><div class="grid">${d.map(tile).join("")}</div></section>`).join("");
 
 /* ---------- pages ---------- */
 const pages = {
   async today(rest, q) {
+    let on = true; const was = JSON.stringify([S.news, S.waiting]); leave = () => on = false;
+    const look = async () => {      // new birds appear by themselves
+      if (!on) return;
+      if (!document.hidden && !viewer.open && !party.open && !sheet.open) try {
+        const n = await get("status"); if (!on) return;
+        if (JSON.stringify([n.news, n.waiting]) !== was && !viewer.open) { const y = scrollY; await show(); return scrollTo(0, y); }
+      } catch { }
+      setTimeout(look, S.waiting ? 3000 : 8000);
+    };
+    setTimeout(look, 3000);
     const kind = q.get("kind") || "bird", fav = q.get("fav");
     if (kind !== "bird" || fav) return list(kind, fav);
     const [vs, who] = await Promise.all([get("visits?n=80"), get("visits?kind=unknown&n=30")]);
@@ -29,8 +45,9 @@ const pages = {
     const today = vs.filter(v => dayKey(v.started) === new Date().toDateString()), pool = today.length ? today : byDay(vs)[0] || [];
     const star = [...pool].sort((a, b) => best(b).fav - best(a).fav || b.score - a.score)[0], n = {};
     pool.forEach(v => n[v.name] = (n[v.name] || 0) + 1);
+    const busy = S.waiting ? `<p class="sorting">Looking through ${plural(S.waiting, "new photo")}…</p>` : "";
     const head = today.length ? `${plural(today.length, "visit")} today` : S.daylight ? "Quiet so far today" : "The birds are asleep";
-    return `<div class="top"><h1>${head}</h1>${batt()}</div>
+    return `<div class="top"><h1>${head}</h1>${batt()}</div>${busy}
       ${star ? `<button class="hero" data-visit="${star.id}" aria-label="Open the best photo"><img src="/view/${esc(best(star).file)}" alt="${esc(star.name)}"></button>` : ""}
       ${pool.length ? `<p class="soft">${today.length ? "So far" : dayName(pool[0].started)}</p><div class="tally" style="margin-top:2px">${Object.entries(n).sort((a, b) => b[1] - a[1]).map(([k, c]) => `<span><b>${c}</b> ${esc(k)}</span>`).join("")}</div>` : ""}
       ${who.length ? `<section class="who"><h2>Who's this?</h2><p>${plural(S.counts.unknown, "visitor")} I couldn't name for sure.</p><div class="strip">${who.map(tile).join("")}</div></section>` : ""}
@@ -70,7 +87,7 @@ const pages = {
       try {
         const w = await get("workshop"); if (!on || !$("#w")) return;
         const cpu = prev ? Math.max(0, (w.cpu - prev.cpu) / (w.up - prev.up) * 100).toFixed(0) + "%" : "…"; prev = w;
-        const rows = [["Movement right now", w.moving ? "Yes" : "No"], ["Movements since start", `${w.moves}${w.last_move ? `, last at ${time(w.last_move)}` : ""}`], ["Will it take photos?", w.blocked ? `No: ${w.blocked}` : "Yes"], ["Camera", w.camera], ...(w.test_left ? [["Night test", `${Math.ceil(w.test_left / 60)} min left`]] : []),
+        const rows = [["Movement right now", w.moving ? "Yes" : "No"], ["Movements since start", `${w.moves}${w.last_move ? `, last at ${time(w.last_move)}` : ""}`], ["Will it take photos?", w.blocked ? `No: ${w.blocked}` : "Yes"], ["Camera", w.camera], ["Photos waiting to be sorted", w.waiting], ...(w.test_left ? [["Night test", `${Math.ceil(w.test_left / 60)} min left`]] : []),
           ["This program", `${cpu} of one CPU core, ${w.used_mb} MB`], ["Memory free", `${w.free_mb} MB`], ["Temperature", w.temp ? `${w.temp.toFixed(0)} °C` : "Unknown"], ["WiFi signal", w.wifi_dbm ? `${w.wifi_dbm} dBm` : "Unknown"], ["Low voltage warning", w.power_low_now ? "Yes, right now" : w.power_low_before ? "Yes, since it started" : "None (Pi Zeros may not report this)"], ["Pi has been on for", w.up > 7200 ? `${(w.up / 3600).toFixed(1)} hours` : `${Math.round(w.up / 60)} minutes`]];
         $("#w").innerHTML = rows.map(([a, b]) => `<dt>${a}</dt><dd>${esc(b)}</dd>`).join("");
         $("#cr").innerHTML = w.crashes.length ? `<h2>Sudden stops</h2><ul class="log">${w.crashes.map(c => `<li>${c.t ? short(c.t) + ", " + time(c.t) : ""}: ${c.pi ? "the whole Pi went down" : "the program crashed"} during <b>${esc(c.step)}</b>${c.volts ? `, battery ${c.volts.toFixed(2)} V` : ""}${c.free ? `, ${c.free} MB free` : ""}</li>`).join("")}</ul>` : "";
@@ -153,27 +170,47 @@ function startLive() {
 function stopLive() { const i = $("#feed"); if (i) { clearTimeout(+i.dataset.t); i.onerror = null; i.src = "data:,"; } if ($("#stage")) { $("#stage").innerHTML = idle(); $("#stop").hidden = true; } }
 
 /* ---------- photo viewer ---------- */
-let V = null;
+let V = null, at = 0, picked = new Set(), guess = [];
 const viewer = $("#viewer"), sheet = $("#sheet"), party = $("#party");
-const cur = () => { const t = $(".track", viewer); return V.photos[Math.round(t.scrollLeft / (t.clientWidth || 1))] || V.photos[0]; };
+const cur = () => V.photos[at] || V.photos[0];
 function openVisit(v, pid) {
-  if (!v || !v.photos?.length) return viewer.close(); V = v;
-  const i = shown.findIndex(x => x.id === v.id), title = v.name || (v.kind === "empty" ? "Nobody home" : "Who's this?"), n = names();
-  const guess = v.kind === "unknown" ? v.guesses.filter(g => g[1] > .05).slice(0, 2) : [];
-  viewer.innerHTML = `<div class="vtop"><div class="grow" style="flex:1"><h2>${esc(title)}</h2><small>${dayName(v.started)}, ${time(v.started)}<span id="count"></span></small></div><button id="heart" aria-label="Favourite"></button><button data-close aria-label="Close">✕</button></div>
-    <div class="track" tabindex="0">${v.photos.map((p, k) => `<img ${k ? 'loading="lazy"' : ""} src="/view/${esc(p.file)}" alt="${esc(title)}, photo ${k + 1}">`).join("")}</div>
-    <div class="vbot"><div class="row">${v.kind === "bird" ? `${v.confirmed ? "" : '<button class="main" data-v="confirm">That\'s right</button>'}<button data-v="name">Different bird</button><button data-v="cover">Use on stamp</button>` : `${guess.map(g => `<button class="main" data-name="${esc(g[0])}">${esc(n[g[0]] || g[0])}?</button>`).join("")}<button data-v="name">${guess.length ? "Someone else" : "Name this bird"}</button>`}${v.kind !== "empty" ? '<button data-v="empty">No bird here</button>' : ""}</div>
-    <div class="row"><button data-step="-1" ${i > 0 ? "" : "disabled"}>Previous</button><button data-step="1" ${i >= 0 && i < shown.length - 1 ? "" : "disabled"}>Next</button><button data-v="full">Full size</button><button class="danger" data-v="delete">Delete photo</button></div></div>`;
+  if (!v || !v.photos?.length) return viewer.close();
+  if (V?.id !== v.id) picked = new Set();
+  V = v; picked = new Set([...picked].filter(id => v.photos.some(p => p.id === id)));
+  const i = shown.findIndex(x => x.id === v.id), title = v.name || (v.kind === "empty" ? "Nobody home" : "Who's this?"), n = names(), many = v.photos.length > 1;
+  guess = v.kind === "unknown" ? v.guesses.filter(g => g[1] > .05).slice(0, 2).map(g => [g[0], n[g[0]] || g[0]]) : [];
+  viewer.innerHTML = `<div class="vtop"><div style="flex:1"><h2>${esc(title)}</h2><small>${dayName(v.started)}, ${time(v.started)}<span id="count"></span></small></div>${shown.length > 1 ? `<button data-step="-1" ${i > 0 ? "" : "disabled"}>Newer</button><button data-step="1" ${i >= 0 && i < shown.length - 1 ? "" : "disabled"}>Older</button>` : ""}<button data-close aria-label="Close">✕</button></div>
+    <div class="vmid"><div class="track" tabindex="0">${v.photos.map((p, k) => `<img ${k ? 'loading="lazy"' : ""} src="/view/${esc(p.file)}" alt="${esc(title)}, photo ${k + 1}">`).join("")}</div>
+      ${many ? '<button class="arrow" data-turn="-1" aria-label="Previous photo">‹</button><button class="arrow next" data-turn="1" aria-label="Next photo">›</button>' : ""}</div>
+    ${many ? `<div class="film">${v.photos.map((p, k) => `<span><button data-at="${k}" aria-label="Photo ${k + 1}"><img loading="lazy" src="/thumb/${esc(p.file)}" alt=""></button>${v.kind === "empty" ? "" : `<button class="tick" data-pick="${p.id}" aria-label="Pick photo ${k + 1}">✓</button>`}</span>`).join("")}</div>` : ""}
+    <div class="vbot"><div class="row" id="acts"></div><div class="row"><button id="heart"></button>${v.kind === "bird" ? '<button data-v="cover">Use on stamp</button>' : ""}<button data-v="full">Full size</button><button class="danger" data-v="delete">Delete photo</button></div></div>`;
   if (!viewer.open) viewer.showModal();
-  const t = $(".track", viewer), k = Math.max(0, v.photos.findIndex(p => p.id === pid)); t.scrollLeft = k * t.clientWidth;
-  const mark = () => { const p = cur(); $("#heart").textContent = p.fav ? "♥" : "♡"; $("#heart").setAttribute("aria-pressed", !!p.fav); $("#count").textContent = V.photos.length > 1 ? `, photo ${V.photos.indexOf(p) + 1} of ${V.photos.length}` : ""; };
-  t.onscroll = mark; mark(); t.focus();
+  const t = $(".track", viewer), k = v.photos.findIndex(p => p.id === pid); at = k >= 0 ? k : v.photos.indexOf(best(v));
+  t.scrollLeft = at * t.clientWidth;
+  t.onscroll = () => { const k = Math.round(t.scrollLeft / (t.clientWidth || 1)); if (k !== at && V.photos[k]) { at = k; mark(); } };
+  mark(); t.focus({ preventScroll: true });
 }
+function mark() {
+  const p = cur(), v = V, many = v.photos.length > 1, n = picked.size, drop = v.photos.length - n;
+  $("#heart").textContent = p.fav ? "♥ Favourite" : "♡ Favourite"; $("#heart").setAttribute("aria-pressed", !!p.fav);
+  $("#count").textContent = many ? `, photo ${at + 1} of ${v.photos.length}` : "";
+  viewer.querySelectorAll("[data-at]").forEach((b, k) => {
+    b.setAttribute("aria-current", k === at); if (k !== at) return;
+    const f = b.closest(".film"), s = b.parentNode; if (s.offsetLeft < f.scrollLeft || s.offsetLeft + s.offsetWidth > f.scrollLeft + f.clientWidth) f.scrollLeft = s.offsetLeft - f.clientWidth / 2;
+  });
+  viewer.querySelectorAll("[data-pick]").forEach(b => b.setAttribute("aria-pressed", picked.has(+b.dataset.pick)));
+  const hint = many && !n ? "<small>Tick the photos you like best to keep only those.</small>" : "", none = '<button data-v="empty">No bird here</button>';
+  $("#acts").innerHTML = v.kind === "bird" ? `${v.confirmed && !n ? "" : `<button class="main" data-v="keep">${n ? `Keep ${n}${drop ? `, delete the other ${drop}` : ""}` : many ? `Keep all ${v.photos.length}` : "Keep it"}</button>`}<button data-v="name">${v.confirmed ? "Change bird" : "Different bird"}</button>${v.confirmed ? "" : none + hint}`
+    : `${guess.map(g => `<button class="main" data-name="${esc(g[0])}">${esc(g[1])}?</button>`).join("")}<button ${v.kind === "empty" || guess.length ? "" : 'class="main"'} data-v="name">${guess.length ? "Someone else" : "Name this bird"}</button>${v.kind === "empty" ? "" : none + (n ? `<small>Naming it keeps ${n} and deletes the other ${drop}.</small>` : hint)}`;
+}
+const flip = d => { const t = $(".track", viewer), k = at + d; if (V.photos[k]) t.scrollTo({ left: k * t.clientWidth, behavior: Math.abs(d) > 1 ? "instant" : "smooth" }); };
+const sureDrop = () => { const n = picked.size, drop = V.photos.length - n; return !n || !drop || confirm(`Keep ${plural(n, "photo")} and delete the other ${drop}?`); };
 function step(d) { const i = shown.findIndex(x => x.id === V.id) + d; if (shown[i]) openVisit(shown[i]); }
 let dirty = false;
 function changed(v, msg) { dirty = true; const i = shown.findIndex(x => x.id === V.id); if (v?.id) { if (i >= 0) shown[i] = v; } else if (i >= 0) shown.splice(i, 1); if (msg) toast(msg); return i; }
 async function nameIt(name) {
-  const was = V.kind, v = await post("visit/" + V.id, { species: name }); sheet.close();
+  const was = V.kind, go = sureDrop(); if (!go) return;
+  const v = await post("visit/" + V.id, { species: name, ...(picked.size && { keep: [...picked] }) }); sheet.close(); picked = new Set();
   const i = changed(v, `Filed under ${v.name}`); birds = await get("species");
   // Working through the "Who's this?" pile: move straight to the next one.
   const next = was === "unknown" && shown.slice(i + 1).concat(shown.slice(0, i)).find(x => x.kind === "unknown");
@@ -224,6 +261,9 @@ document.addEventListener("click", guard(async e => {
   else if (d.visit) openVisit(shown.find(v => v.id == d.visit));
   else if ("close" in d) b.closest("dialog").close();
   else if (d.step) step(+d.step);
+  else if (d.turn) flip(+d.turn);
+  else if (d.at) flip(+d.at - at);
+  else if (d.pick) { const id = +d.pick; picked.has(id) ? picked.delete(id) : picked.add(id); mark(); }
   else if (d.name) await nameIt(d.name);
   else if (d.greeted) { await post("species/" + d.greeted, { greeted: true }); birds.find(x => x.id === d.greeted).greeted = 1; party.close(); greet(); }
   else if (d.look) await setCam(LOOKS[d.look], true);
@@ -231,12 +271,16 @@ document.addEventListener("click", guard(async e => {
     const p = cur();
     if (d.v === "name") await pickBird();
     else if (d.v === "full") window.open("/photo/" + p.file);
-    else if (d.v === "confirm") { const v = await post("visit/" + V.id, { confirm: true }); changed(v, "Thanks, noted"); openVisit(v, p.id); }
+    else if (d.v === "keep") {
+      if (!sureDrop()) return;
+      const v = await post("visit/" + V.id, picked.size ? { keep: [...picked] } : { confirm: true }); picked = new Set();
+      const i = changed(v, `Kept in the bird book under ${v.name}`), next = shown.slice(i + 1).find(x => x.kind === "bird" && !x.confirmed); next ? openVisit(next) : viewer.close();
+    }
     else if (d.v === "cover") { await post("photo/" + p.id, { cover: true }); dirty = true; toast("On the stamp"); }
     else if (d.v === "empty") { const next = shown[shown.findIndex(x => x.id === V.id) + 1]; await post("visit/" + V.id, { kind: "empty" }); changed(null, "Moved to Nobody home"); next ? openVisit(next) : viewer.close(); }
     else if (d.v === "delete" && confirm("Delete this photo for good?")) { const v = await post("photo/" + p.id, { delete: true }); changed(v, "Photo deleted"); v.id ? openVisit(v) : viewer.close(); }
   }
-  else if (b.id === "heart") { const p = cur(), v = await post("photo/" + p.id, { fav: !p.fav }); changed(v); V = v; $(".track", viewer).onscroll(); }
+  else if (b.id === "heart") { const p = cur(), v = await post("photo/" + p.id, { fav: !p.fav }); changed(v); V = v; mark(); }
   else if (b.id === "retry") show();
   else if (b.id === "start") startLive();
   else if (b.id === "stop") stopLive();
@@ -260,7 +304,7 @@ document.addEventListener("change", guard(async e => {
 }));
 document.addEventListener("submit", guard(async e => { e.preventDefault(); const f = e.target.elements; S.settings = await post("settings", { gift: { title: f.title.value, message: f.message.value } }); toast("Note saved"); }));
 viewer.addEventListener("close", () => { if (dirty) { dirty = false; birds = []; const y = scrollY; show().then(() => scrollTo(0, y)); } });
-document.addEventListener("keydown", e => { if (!viewer.open || sheet.open) return; const t = $(".track", viewer), n = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0; if (!n) return; e.preventDefault(); const k = V.photos.indexOf(cur()) + n; k >= 0 && k < V.photos.length ? t.scrollTo({ left: k * t.clientWidth, behavior: "smooth" }) : step(n); });
+document.addEventListener("keydown", e => { if (!viewer.open || sheet.open) return; const n = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0; if (n) { e.preventDefault(); V.photos[at + n] ? flip(n) : step(n); } });
 document.addEventListener("visibilitychange", () => { if (document.hidden) stopLive(); });
 addEventListener("hashchange", () => { [viewer, sheet].forEach(d => d.open && d.close()); scrollTo(0, 0); show(); });
 show();

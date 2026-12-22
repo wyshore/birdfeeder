@@ -1,5 +1,5 @@
 """Settings (one JSON file) and records (one SQLite file). Everything lives in DATA."""
-import json, os, re, sqlite3, threading, time
+import json, os, re, shutil, sqlite3, threading, time
 from pathlib import Path
 
 DATA = Path(os.environ.get("BIRD_DATA", Path.home() / "birdfeeder-data"))
@@ -11,8 +11,8 @@ DEFAULTS = {
     "watching": True,          # take photos when something moves
     "night_wifi_off": True,    # radio off late at night (sleep_hour until just before sunrise)
     "sleep_hour": 23,
-    "photo_gap": 2.0,          # seconds between photos in a visit
-    "max_photos": 8,
+    "burst_gap": 1.0,          # seconds between photos in a burst, if the Pi can keep up
+    "burst_max": 15,
     "detect_min": 0.20,        # "is there an animal in this photo?"
     "name_min": 0.40,          # "sure enough to name it without asking"
     "keep_empty_days": 3,
@@ -25,7 +25,7 @@ DEFAULTS = {
         "saturation": 1.0, "brightness": 0.0, "noise": "high",
     },
 }
-LIMITS = {"sleep_hour": (18, 24), "photo_gap": (0.5, 30), "max_photos": (1, 30), "detect_min": (.05, .9),
+LIMITS = {"sleep_hour": (18, 24), "burst_gap": (0.2, 30), "burst_max": (3, 40), "detect_min": (.05, .9),
           "name_min": (.05, .99), "keep_empty_days": (0, 60), "live_minutes": (1, 30), "lat": (-90, 90), "lon": (-180, 180)}
 CAM_LIMITS = {"distance_cm": (8, 1000), "shutter": (0, 66000), "gain": (0, 16), "ev": (-3, 3), "sharpness": (0, 8),
               "contrast": (0, 4), "saturation": (0, 4), "brightness": (-1, 1)}
@@ -172,4 +172,9 @@ def tidy():
     for v in q("SELECT v.id, p.file FROM visits v JOIN photos p ON p.visit=v.id WHERE v.kind='empty' AND v.confirmed=0 AND v.started<?", old):
         f = VIEWS / v["file"]
         if not f.exists() or f.stat().st_mtime < old: delete_visit(v["id"])      # imported photos get their full stay too
+    # Nearly full: the oldest photos nobody has picked or hearted lose their full-size file. The phone-sized copy stays.
+    if shutil.disk_usage(DATA).free < 5e9:
+        for p in q("SELECT p.file FROM photos p JOIN visits v ON v.id=p.visit WHERE p.fav=0 AND v.confirmed=0 ORDER BY p.taken LIMIT 2000"):
+            if shutil.disk_usage(DATA).free > 6e9: break
+            (PHOTOS / p["file"]).unlink(missing_ok=True)
     run("DELETE FROM energy WHERE t<?", time.time() - 90 * 86400)

@@ -1,11 +1,11 @@
 """Brings the old system's photos, names and camera settings into the new one. Safe to run again.
 python -m setup.import_old SALVAGE_FOLDER OLD_PI_FOLDER"""
-import json, sys, time
+import json, sys, time, zlib
 from datetime import datetime
 from pathlib import Path
 from PIL import Image
-from feeder import store, vision
-from feeder.watch import Visit, save_photo
+from feeder import store
+from feeder.watch import Visit
 
 salvage, old = Path(sys.argv[1]), Path(sys.argv[2])
 done_file = store.DATA / "imported.json"
@@ -25,17 +25,12 @@ def bring(files, t, species, uid):
     v = Visit("import")
     for i, f in enumerate(files):
         try:
-            im = Image.open(f); im.load(); taken = im.getexif().get(306); im = im.convert("RGB")
-        except OSError: continue
-        try: at = datetime.strptime(taken, "%Y:%m:%d %H:%M:%S").timestamp() if taken else t + i * 5
-        except ValueError: at = t + i * 5
-        at += (hash(f.name) % 900) / 1000          # keeps file names unique when two share a second
-        score, box = vision.find(im)
-        if species and (not box or score < store.settings["detect_min"]):
-            if v.id is None: v.id = store.run("INSERT INTO visits(started,ended,kind,source) VALUES(?,?,'unknown','import')", at, at)
-            save_photo(im, v.id, at, 0, None, why={"score": score, "box": box})
-        else: v.add(im, at, score, box)
-    vid = v.close()
+            taken = Image.open(f).getexif().get(306)
+            try: at = datetime.strptime(taken, "%Y:%m:%d %H:%M:%S").timestamp() if taken else t + i * 5
+            except ValueError: at = t + i * 5
+            v.look(f, at + (zlib.crc32(f.name.encode()) % 900) / 1000, always=bool(species))      # the fraction keeps names unique
+        except OSError as e: print(f"  unreadable ({type(e).__name__}): {f.name}")
+    vid = v.close(move=False)
     if species and vid:
         store.run("UPDATE visits SET kind='bird', species=?, confirmed=1 WHERE id=?", store.species_id(species), vid)
     done.add(uid); done_file.write_text(json.dumps(sorted(done)))

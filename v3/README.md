@@ -15,11 +15,11 @@ The Pi takes photos, filters out empty ones, names the birds and serves the app.
 **Phone:** open the address, then Share > Add to Home Screen. **Welcome note:** add `#gift` to the address. **Debug page:** add `#workshop`.
 
 ## How it works
-- `feeder/watch.py`: motion sensor interrupt, then photos until the bird has gone (3 empty looks in a row).
+- `feeder/watch.py`: motion starts a quick burst (up to 15 photos, about one a second) held in memory. Once it ends, a second worker sorts it: empties are dropped, every photo with a bird is kept as one visit.
 - `feeder/vision.py`: EfficientDet-Lite1 finds animals, then an iNaturalist MobileNet names them from 32 local species. Unsure ones go to "Who's this?".
 - `feeder/power.py`: battery readings, daylight hours, late-night WiFi rest.
 - `feeder/__main__.py`: the web server. `web/`: the app, no build step.
-- Photos and records live in `~/birdfeeder-data`. Empty photos clear after 3 days. Bird photos are never deleted automatically.
+- Photos and records live in `~/birdfeeder-data`. Empty photos clear after 3 days. Bird photos are never deleted automatically. If the card gets nearly full, old unpicked ones drop to a phone-sized copy.
 
 ## Working on it without a feeder
 `BIRD_FAKE_CAMERA=some/photos BIRD_PORT=8099 python -m feeder`, and `python -m tests.test_feeder some/photos empty.jpg`

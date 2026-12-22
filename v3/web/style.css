@@ -25,7 +25,7 @@ nav a[aria-current]{color:var(--violet)}nav a[aria-current] svg{fill:var(--seed)
 .hero{display:block;width:calc(100% + 32px);margin:0 -16px 16px;padding:0;border-radius:0;background:var(--mist);overflow:hidden}
 .hero img{width:100%;aspect-ratio:16/10;object-fit:cover;display:block}
 .tally{display:flex;flex-wrap:wrap;gap:6px 18px;margin-top:12px;font-size:1.08rem}.tally b{font-weight:750}
-.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:16px 10px;margin-top:12px}
+.grid{display:grid;align-items:start;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:16px 10px;margin-top:12px}
 .tile{display:block;padding:0;background:none;text-align:left;font-weight:400;min-width:0;border-radius:6px}
 .tile span.pic{display:block;position:relative}
 .tile img{width:100%;aspect-ratio:1;object-fit:cover;border-radius:6px;display:block;background:var(--mist)}
@@ -72,12 +72,19 @@ dl{display:grid;grid-template-columns:auto 1fr;gap:6px 20px;margin:12px 0 0}dt{c
 .rgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:26px 18px;margin-top:20px}.rgrid article{display:grid;gap:3px;align-content:start}.rgrid small{color:var(--soft)}.rgrid .row{margin-top:6px}.rgrid .row button[aria-pressed=true]{background:var(--ink);color:#fff}
 .rpic{position:relative;padding:0;border-radius:6px;overflow:hidden;display:block}.rpic img{width:100%;aspect-ratio:16/9;display:block}.rpic i{position:absolute;border:3px solid var(--seed)}.rpic i.weak{border:2px dashed #fff}
 /* dialogs */
+.more{display:grid;grid-template-columns:repeat(3,1fr);gap:4px;margin-top:4px}.more span{position:relative;display:block}.tile .more img{border-radius:4px}.more em{position:absolute;inset:0;display:grid;place-items:center;background:#2B2142A6;color:#fff;font-style:normal;font-weight:700;border-radius:4px}
+.strip .tile .more{display:none}.sorting{margin:-4px 0 14px;font-weight:600}
+.film{display:flex;gap:7px;overflow-x:auto;padding:10px 12px 4px;position:relative;flex:none}.film span{position:relative;flex:0 0 84px;height:84px}
+#viewer .film button[data-at]{padding:0;width:84px;height:84px;border-radius:7px;overflow:hidden;border:3px solid transparent;background:none}#viewer .film button[aria-current=true]{border-color:#fff}.film img{width:100%;height:100%;object-fit:cover;display:block}
+#viewer .film .tick{position:absolute;right:2px;top:2px;width:34px;height:34px;min-height:0;padding:0;border-radius:50%;background:#2B2142B3;color:#ffffff80;border:2px solid #fff}#viewer .film .tick[aria-pressed=true]{background:var(--seed);color:var(--ink);border-color:var(--seed)}
+#viewer .arrow{position:absolute;top:50%;left:10px;transform:translateY(-50%);width:48px;height:64px;font-size:2rem;padding:0 0 6px;background:#2B214299}#viewer .arrow.next{left:auto;right:10px}
+#acts small{align-self:center;opacity:.85}
 dialog{border:0;padding:0;color:var(--ink)}
 #viewer{width:100%;height:100dvh;max-width:none;max-height:none;background:var(--ink);color:#fff}
-#viewer[open]{display:grid;grid-template-rows:auto 1fr auto}
+#viewer[open]{display:flex;flex-direction:column}
 #viewer button{background:#ffffff1f;color:#fff}#viewer button.main{background:var(--seed);color:var(--ink)}#viewer button.danger{background:none;color:#FFB3C0}
 .vtop{display:flex;align-items:center;gap:10px;padding:max(10px,env(safe-area-inset-top)) 12px 8px}
-.track{display:flex;overflow-x:auto;scroll-snap-type:x mandatory;min-height:0;scrollbar-width:none}.track::-webkit-scrollbar{display:none}
+.vmid{position:relative;flex:1;min-height:0}.track{height:100%;display:flex;overflow-x:auto;scroll-snap-type:x mandatory;min-height:0;scrollbar-width:none}.track::-webkit-scrollbar{display:none}
 .track img{flex:0 0 100%;width:100%;height:100%;object-fit:contain;scroll-snap-align:center;scroll-snap-stop:always}
 .vbot{padding:10px 12px max(14px,env(safe-area-inset-bottom));display:grid;gap:10px}.vbot .row{gap:8px}
 #sheet{width:min(560px,100%);max-width:none;margin:auto auto 0;max-height:82dvh;border-radius:18px 18px 0 0;background:var(--rain);padding:18px 16px}

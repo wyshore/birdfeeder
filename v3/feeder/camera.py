@@ -29,7 +29,7 @@ class PiCamera:
     def __init__(self):
         from picamera2 import Picamera2
         self.cam = Picamera2()
-        self.recording = False
+        self.recording = self.ready = False
 
     def _apply(self):
         for k, v in controls(settings["camera"]).items():   # one at a time: a bad one can't block the rest
@@ -41,14 +41,8 @@ class PiCamera:
     apply = _apply
 
     def start_stills(self):
-        self.cam.configure(self.cam.create_still_configuration(main={"size": FULL, "format": "BGR888"}))
-        self._apply(); self.cam.start()
-
-    def rest(self):
-        """Sensor off between photos, so the camera and the bird detector never draw power together."""
-        self.cam.stop()
-
-    def wake(self):
+        if not self.ready:      # stays set up between bursts, so the next one starts faster
+            self.cam.configure(self.cam.create_still_configuration(main={"size": FULL, "format": "BGR888"})); self.ready = True
         self._apply(); self.cam.start()
 
     def grab(self):
@@ -61,6 +55,7 @@ class PiCamera:
         class Out(io.BufferedIOBase):
             def write(self, b):
                 on_frame(bytes(b)); return len(b)
+        self.ready = False
         self.cam.configure(self.cam.create_video_configuration(
             main={"size": LIVE_MAIN, "format": "BGR888"}, lores={"size": LIVE_SMALL, "format": "YUV420"}, queue=False, encode="lores"))
         self._apply(); self.cam.set_controls({"FrameRate": 10})
@@ -80,7 +75,7 @@ class FakeCamera:
         self.files = sorted(Path(folder).glob("*.jpg")); self.live = False
 
     apply = lambda self: None
-    start_stills = rest = wake = lambda self: None
+    start_stills = lambda self: None
 
     def grab(self):
         return Image.open(random.choice(self.files)).convert("RGB")

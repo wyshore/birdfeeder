@@ -23,7 +23,7 @@ def status():
     disk = shutil.disk_usage(store.DATA)
     return {"now": time.time(), "battery": power.battery(), "counts": counts, "photos": q("SELECT count(*) n FROM photos")[0]["n"],
             "last": last[0]["started"] if last else None, "sunrise": up.timestamp(), "sunset": down.timestamp(),
-            "daylight": power.daylight(), "resting": power.low(), "live": feeder.want_live, "free_gb": round(disk.free / 1e9, 1), "started": STARTED,
+            "daylight": power.daylight(), "resting": power.low(), "waiting": feeder.waiting(), "news": q("SELECT count(*) n, max(id) m FROM photos")[0], "live": feeder.want_live, "free_gb": round(disk.free / 1e9, 1), "started": STARTED,
             "settings": settings}
 
 
@@ -60,7 +60,7 @@ def energy():
 def workshop():
     left = max(0, round(feeder.test_until - time.monotonic()))
     return {**diag.system(), "moving": bool(feeder.pir and feeder.pir.value), "moves": feeder.moves, "last_move": feeder.last_move, "test_left": left,
-            "blocked": feeder.not_now(), "camera": "live view" if feeder.want_live else "taking photos" if feeder.busy.locked() else "off", "events": diag.events(), "crashes": trail.crashes()[:5]}
+            "blocked": feeder.not_now(), "camera": "live view" if feeder.want_live else "taking photos" if feeder.busy.locked() else "off", "waiting": feeder.waiting(), "events": diag.events(), "crashes": trail.crashes()[:5]}
 
 
 def review():
@@ -78,9 +78,13 @@ def edit_visit(vid, d):
         if sid: run("UPDATE visits SET kind='bird', species=?, confirmed=1 WHERE id=?", sid, vid)
     elif d.get("kind") in ("empty", "unknown"):
         run("UPDATE visits SET kind=?, species=NULL, confirmed=0 WHERE id=?", d["kind"], vid)
-    elif d.get("confirm"):
+    if isinstance(d.get("keep"), list) and d["keep"]:      # keep these photos, delete the rest of the visit
+        mine = [p["id"] for p in q("SELECT id FROM photos WHERE visit=?", vid)]
+        if set(d["keep"]) & set(mine):
+            for p in set(mine) - set(d["keep"]): store.delete_photo(p)
+    if d.get("confirm") or d.get("keep"):
         run("UPDATE visits SET confirmed=1 WHERE id=? AND kind='bird'", vid)
-    elif d.get("delete"):
+    if d.get("delete"):
         store.delete_visit(vid)
     return store.visit(vid) or {}
 
