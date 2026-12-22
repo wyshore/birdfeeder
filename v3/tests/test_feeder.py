@@ -40,6 +40,20 @@ shoot(B("Bird3", "Bird5", "Chickadee8"), 3)      # two species become two visits
 assert {x["species"]: len(x["photos"]) for x in visits()} == {"dark-eyed-junco": 2, "black-capped-chickadee": 1}
 # a crash halfway through sorting: nothing half-filed, and the burst is still there to redo
 F.cam = Cam([empty]); F.burst(); d = next(watch.RAM.glob("*")); (d / "tries").write_text("xx"); n = len(visits()); F.sort_burst(d); assert not d.exists() and len(visits()) == n
+# unchanged empty photos are skipped, but a bird turning up in the same scene is still found
+F.seen.clear(); store.update_settings({"burst_gap": .2, "burst_max": 6}); v = watch.Visit(seen=F.seen)
+for k in range(5): v.look(empty, 1e9 + k)
+assert v.skipped == 4
+import numpy as np
+from feeder import vision
+base = vision.scene(Image.open(empty).convert("RGB")); spot = base.copy(); spot[30:35, 40:46] -= 60
+assert vision.same_scene(base, base + 1) and not vision.same_scene(base, spot)
+# delete and undo, even after the numbers have been reused
+x = visits()[0]; ids = [p["id"] for p in x["photos"]]; b = store.trash(ids); assert store.visit(x["id"]) is None
+assert (store.PHOTOS / x["photos"][0]["file"]).exists(); store.run("INSERT INTO visits(id,started,ended,kind,source) VALUES(?,1,1,'empty','motion')", x["id"])
+store.undo(b); back = [y for y in visits() if y["started"] == x["started"]][0]; assert len(back["photos"]) == len(ids) and back["species"] == x["species"]
+store.run("DELETE FROM visits WHERE started=1"); b = store.trash([back["photos"][0]["id"]]); store.run("UPDATE trash SET t=1"); store.tidy(); assert not (store.PHOTOS / back["photos"][0]["file"]).exists()
+n = len(visits())
 # reasons not to shoot
 F.pause_until = 0; F.test_until = time.monotonic() + 99; assert F.not_now() is None, F.not_now()
 F.want_live = True; assert "live" in F.not_now() and F.poke(); F.want_live = False

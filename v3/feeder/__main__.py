@@ -52,9 +52,11 @@ def hours(sid):
     return out
 
 
-def energy():
-    rows = q("SELECT t, battery, solar FROM energy WHERE t>? AND battery>2.5 ORDER BY t", time.time() - 7 * 86400)
-    return [[r["t"], power.percent(r["battery"]), r["solar"]] for r in rows[::max(1, len(rows) // 400)]]
+def energy(a):
+    """Battery and solar history, averaged into at most 360 points so long ranges stay quick on a phone."""
+    h = min(2160, max(1, float(a.get("hours", 24)))); now = time.time(); w = max(300, h * 10)
+    rows = q("SELECT avg(t) t, avg(battery) battery, avg(solar) solar FROM energy WHERE t>? AND battery>2 GROUP BY cast(t/? AS INTEGER) ORDER BY t", now - h * 3600, w)
+    return {"from": now - h * 3600, "to": now, "step": w, "points": [[round(r["t"]), power.percent(r["battery"]), round(r["battery"], 3), round(max(0, r["solar"]), 3)] for r in rows]}
 
 
 def workshop():
@@ -73,30 +75,45 @@ def review():
 
 
 def edit_visit(vid, d):
+    batch = None
     if d.get("species"):
         sid = store.species_id(d["species"])
         if sid: run("UPDATE visits SET kind='bird', species=?, confirmed=1 WHERE id=?", sid, vid)
     elif d.get("kind") in ("empty", "unknown"):
         run("UPDATE visits SET kind=?, species=NULL, confirmed=0 WHERE id=?", d["kind"], vid)
     if isinstance(d.get("keep"), list) and d["keep"]:      # keep these photos, delete the rest of the visit
-        mine = [p["id"] for p in q("SELECT id FROM photos WHERE visit=?", vid)]
-        if set(d["keep"]) & set(mine):
-            for p in set(mine) - set(d["keep"]): store.delete_photo(p)
+        mine = {p["id"] for p in q("SELECT id FROM photos WHERE visit=?", vid)}
+        if set(d["keep"]) & mine and mine - set(d["keep"]): batch = store.trash(mine - set(d["keep"]))
+    if isinstance(d.get("drop"), list):
+        mine = {p["id"] for p in q("SELECT id FROM photos WHERE visit=?", vid)}
+        if set(d["drop"]) & mine: batch = store.trash(set(d["drop"]) & mine)
     if d.get("confirm") or d.get("keep"):
         run("UPDATE visits SET confirmed=1 WHERE id=? AND kind='bird'", vid)
-    if d.get("delete"):
-        store.delete_visit(vid)
-    return store.visit(vid) or {}
+    return {**(store.visit(vid) or {}), "undo": batch}
+
+
+def bulk(d):
+    """One action for many visits at once."""
+    ids = [int(i) for i in d.get("visits", [])][:500]; do, batch = d.get("do"), None
+    if do == "delete": batch = store.trash([p["id"] for i in ids for p in q("SELECT id FROM photos WHERE visit=?", i)])
+    elif do == "name":
+        for i in ids: edit_visit(i, {"species": d.get("species")})
+    elif do == "empty":
+        for i in ids: edit_visit(i, {"kind": "empty"})
+    elif do == "keep":
+        for i in ids: edit_visit(i, {"confirm": True})
+    return {"undo": batch, "n": len(ids)}
 
 
 def edit_photo(pid, d):
     p = q("SELECT p.*, v.species FROM photos p JOIN visits v ON v.id=p.visit WHERE p.id=?", pid)
     if not p: return {}
+    batch = None
     if d.get("verdict") in (0, 1, None) and "verdict" in d: run("UPDATE photos SET verdict=? WHERE id=?", d["verdict"], pid)
     if "fav" in d: run("UPDATE photos SET fav=? WHERE id=?", int(bool(d["fav"])), pid)
     if d.get("cover") and p[0]["species"]: run("UPDATE species SET cover=? WHERE id=?", pid, p[0]["species"])
-    if d.get("delete"): store.delete_photo(pid)
-    return store.visit(p[0]["visit"]) or {}
+    if d.get("delete"): batch = store.trash([pid])
+    return {**(store.visit(p[0]["visit"]) or {}), "undo": batch}
 
 
 def edit_species(sid, d):
@@ -130,7 +147,7 @@ class Web(BaseHTTPRequestHandler):
             top, _, rest = p.partition("/")
             keep = "private, max-age=31536000, immutable"
             if top == "api":
-                fn = {"status": status, "species": species, "energy": energy, "workshop": workshop, "review": review, "journal": lambda: {"text": diag.journal()}, "visits": lambda: visits(a)}.get(rest)
+                fn = {"status": status, "species": species, "energy": lambda: energy(a), "workshop": workshop, "review": review, "journal": lambda: {"text": diag.journal()}, "visits": lambda: visits(a)}.get(rest)
                 if fn: return self.json(fn())
                 if rest.startswith("visit/"): return self.json(store.visit(int(rest[6:])) or {})
                 if rest.startswith("hours/"): return self.json(hours(rest[6:]))
@@ -166,6 +183,9 @@ class Web(BaseHTTPRequestHandler):
             if what == "powertest": threading.Thread(target=feeder.power_test, daemon=True).start(); return self.json({"ok": True})
             if what == "restart":
                 self.json({"ok": True}); diag.log("restarting"); trail.step("stopped"); threading.Timer(.5, os._exit, (1,)).start(); return
+            if what == "bulk": return self.json(bulk(d))
+            if what == "undo": store.undo(int(key)); return self.json({"ok": True})
+            if what == "greetall": run("UPDATE species SET greeted=1 WHERE id IN (SELECT species FROM visits WHERE kind='bird')"); return self.json({"ok": True})
             if what == "rewrap": run("UPDATE species SET greeted=0"); return self.json({"ok": True})
             if what == "snap": return self.json(store.visit(feeder.take_photo()) or {})
             if what == "visit": return self.json(edit_visit(int(key), d))

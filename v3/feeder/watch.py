@@ -1,6 +1,6 @@
 """Shoot first, sort later. The motion sensor starts a quick burst; once the birds have gone, a second worker
 looks through the burst, throws out empty photos and works out who came."""
-import json, os, shutil, threading, time
+import collections, json, os, shutil, threading, time
 from datetime import datetime
 from pathlib import Path
 from PIL import Image
@@ -11,7 +11,7 @@ from .store import DATA, PHOTOS, VIEWS, THUMBS, q, run, settings, tidy
 
 MERGE = 90          # the same species back within this many seconds is still the same visit...
 MERGE_MAX = 30      # ...unless that would make a huge pile of photos to go through
-WAIT_MAX = 60       # photos allowed to queue up before new bursts wait
+WAIT_MAX = 150      # photos allowed to queue up before new bursts wait
 # Bursts wait in memory, so false alarms never wear out the SD card. Anything big spills over to the card.
 RAM, CARD = Path(os.environ.get("BIRD_RAM", "/dev/shm/birdfeeder")), DATA / "waiting"
 
@@ -27,6 +27,10 @@ def open_half(path):
     return im.convert("RGB")
 
 
+def open_tiny(path):
+    im = Image.open(path); im.draft("RGB", (576, 324)); return im
+
+
 def write_jpeg(im, path, taken):
     ex = Image.Exif(); ex[306] = datetime.fromtimestamp(taken).strftime("%Y:%m:%d %H:%M:%S")
     im.save(path, "JPEG", quality=90, exif=ex)
@@ -34,13 +38,21 @@ def write_jpeg(im, path, taken):
 
 class Visit:
     """Turns the photo files of one burst into a visit."""
-    def __init__(self, source="motion"):
+    def __init__(self, source="motion", seen=None):
+        self.seen = collections.deque(maxlen=6) if seen is None else seen      # fingerprints of scenes known to be empty
+        self.skipped = 0
         self.source, self.id, self.names, self.empty, self.found = source, None, [], None, []
 
     def look(self, path, taken, always=False):
         """Judge one photo. always=True keeps it even without a bird (someone already named it, or pressed the shutter)."""
+        mark = vision.scene(open_tiny(path))
+        if not always and any(vision.same_scene(mark, m) for m in self.seen):
+            self.skipped += 1
+            if self.empty is None: self.empty = (shrink(open_half(path)), taken, {"score": 0, "box": None, "same": True})
+            return False
         im = open_half(path)
         score, box = vision.find(im)
+        if score < .1: self.seen.append(mark)      # only when it's clearly empty, so a near miss is never copied to the next photo
         if not box or score < settings["detect_min"]:
             why = {"score": score, "box": box}
             if not always:
@@ -120,6 +132,7 @@ class Feeder:
         self.frame, self.frame_no, self.cond = None, 0, threading.Condition()
         self.viewers, self.live_until = 0, 0
         self.pir = None
+        self.seen = collections.deque(maxlen=6)
         self.pause_until = self.test_until = 0
         self.moves, self.last_move, self.forced = 0, None, False
         self.awake_until = time.monotonic() + 900   # reachable for 15 minutes after every start
@@ -193,6 +206,8 @@ class Feeder:
 
     # ---- sorting them ----
     def _sorter(self):
+        try: os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), 10)      # the app and the camera come first
+        except OSError: pass
         while True:
             self.work.wait(); self.work.clear()
             while True:
@@ -207,7 +222,7 @@ class Feeder:
         tries = d / "tries"; n = len(tries.read_text()) if tries.exists() else 0
         if n >= 2: log("skipped a burst that failed twice"); return shutil.rmtree(d, ignore_errors=True)
         tries.write_text("x" * (n + 1))
-        t0, v, files = time.time(), Visit(), sorted(d.glob("*.jpg"))
+        t0, v, files = time.time(), Visit(seen=self.seen), sorted(d.glob("*.jpg"))
         for f in files:
             self.quiet.wait()
             while self.want_live: time.sleep(1)      # one demanding job at a time
@@ -216,7 +231,7 @@ class Feeder:
             except (OSError, ValueError) as e: log(f"unreadable photo skipped: {e}")
         vid = v.close(); os.sync(); shutil.rmtree(d, ignore_errors=True); trail.step("idle")
         r = q("SELECT s.name FROM visits v JOIN species s ON s.id=v.species WHERE v.id=?", vid) if vid else []
-        log(f"sorted {len(files)} photos in {time.time() - t0:.0f} seconds: " + (f"{len(v.found)} with a bird, {r[0]['name'] if r else 'not sure who'}" if v.found else "nobody there"))
+        log(f"sorted {len(files)} photos in {time.time() - t0:.0f} seconds ({v.skipped} unchanged): " + (f"{len(v.found)} with a bird, {r[0]['name'] if r else 'not sure who'}" if v.found else "nobody there"))
 
     def take_photo(self):
         """The shutter button: works with or without the live view."""

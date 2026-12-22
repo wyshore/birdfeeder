@@ -1,4 +1,4 @@
-"""Two small on-device models: 'is there an animal?' then 'which bird is it?'."""
+"""Small on-device models: a quick 'could there be an animal?', a careful second look, then 'which bird is it?'."""
 import threading
 from pathlib import Path
 import numpy as np
@@ -9,11 +9,12 @@ M = Path(__file__).resolve().parent.parent / "models"
 ANIMALS = {15, 16, 17, 18, 19, 20, 21, 22, 23}  # COCO bird, cat, dog... A bird up close often scores as "bear".
 MIN_AREA = .006   # smaller than this and it's a sunflower seed
 _lock = threading.Lock()
-_det = _sp = _groups = None
+_quick = _det = _sp = _groups = None
+QUICK_MIN = .2      # every bird photo tested scores .28 or more here, and empty ones .24 or less
 
 
 def _load():
-    global _det, _sp, _groups
+    global _quick, _det, _sp, _groups
     if _det:
         return
     try:
@@ -21,6 +22,7 @@ def _load():
     except ImportError:
         from tflite_runtime.interpreter import Interpreter
     _det = Interpreter(str(M / "detector.tflite"), num_threads=1); _det.allocate_tensors()
+    _quick = Interpreter(str(M / "screen.tflite"), num_threads=1); _quick.allocate_tensors()
     _sp = Interpreter(str(M / "species.tflite"), num_threads=1); _sp.allocate_tensors()
     labels = (M / "species_labels.txt").read_text().splitlines()
     # Only birds that turn up around the Lower Mainland, so it can't guess a vulture.
@@ -37,11 +39,8 @@ def _run(it, im):
     return it.get_output_details()
 
 
-def find(im):
-    """Best animal in a PIL image: (score, [x0,y0,x1,y1] as 0..1) or (0, None)."""
-    with _lock:
-        _load()
-        out = [_det.get_tensor(o["index"])[0] for o in _run(_det, im) if len(o["shape"]) > 1]
+def _best(it, im):
+    out = [it.get_tensor(o["index"])[0] for o in _run(it, im) if len(o["shape"]) > 1]
     boxes = next(o for o in out if o.ndim == 2)
     flat = [o for o in out if o.ndim == 1]
     # Scores are the sorted 0..1 list; class ids are whole numbers.
@@ -52,6 +51,26 @@ def find(im):
         if int(c) in ANIMALS and MIN_AREA < (y1 - y0) * (x1 - x0) < .9:
             return float(s), [float(min(1, max(0, v))) for v in (x0, y0, x1, y1)]
     return 0.0, None
+
+
+def find(im):
+    """Best animal in a PIL image: (score, [x0,y0,x1,y1] as 0..1) or (0, None)."""
+    with _lock:
+        _load()
+        quick = _best(_quick, im)
+        return quick if quick[0] < QUICK_MIN else _best(_det, im)
+
+
+def scene(im):
+    """A tiny fingerprint of a photo, ignoring overall brightness."""
+    a = np.asarray(im.convert("L").resize((96, 54), Image.BOX), np.float32)
+    return a - a.mean()
+
+
+def same_scene(a, b, limit=12):
+    """True if no patch of the picture has really changed. Empty scenes differ by about 5, a bird arriving by 50 or more."""
+    d = np.abs(a - b).cumsum(0).cumsum(1); d = np.pad(d, ((1, 0), (1, 0)))
+    return float((d[4:, 4:] - d[:-4, 4:] - d[4:, :-4] + d[:-4, :-4]).max()) / 16 < limit
 
 
 def square(size, box, grow=1.15):

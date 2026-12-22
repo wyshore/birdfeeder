@@ -18,7 +18,7 @@ DEFAULTS = {
     "keep_empty_days": 3,
     "live_minutes": 5,
     "lat": 49.10, "lon": -122.66,
-    "gift": {"title": "", "message": ""},
+    "gift": {"to": "", "title": "", "message": "", "sign": ""},
     "camera": {
         "focus": "auto", "distance_cm": 25, "shutter": 0, "gain": 0, "ev": 0.0,
         "fast": True, "wb": "auto", "sharpness": 1.0, "contrast": 1.0,
@@ -86,6 +86,7 @@ CREATE TABLE IF NOT EXISTS species(
   id TEXT PRIMARY KEY, name TEXT, sci TEXT DEFAULT '', about TEXT DEFAULT '', notes TEXT DEFAULT '',
   cover INTEGER, greeted INTEGER DEFAULT 0, custom INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS energy(t REAL PRIMARY KEY, battery REAL, solar REAL);
+CREATE TABLE IF NOT EXISTS trash(batch INTEGER, t REAL, photo TEXT, visit TEXT, cover TEXT);
 CREATE INDEX IF NOT EXISTS v1 ON visits(kind, started);
 CREATE INDEX IF NOT EXISTS v2 ON visits(species, started);
 CREATE INDEX IF NOT EXISTS p1 ON photos(visit);
@@ -166,8 +167,49 @@ def delete_visit(vid):
     run("DELETE FROM visits WHERE id=?", vid)
 
 
+def trash(pids):
+    """Take photos out of the app but keep the files for a day, so deleting never needs an "are you sure?"."""
+    with _lock:
+        batch = (q("SELECT max(batch) b FROM trash")[0]["b"] or 0) + 1
+        for pid in pids:
+            for p in q("SELECT * FROM photos WHERE id=?", pid):
+                v = q("SELECT * FROM visits WHERE id=?", p["visit"]); c = q("SELECT id FROM species WHERE cover=?", pid)
+                run("INSERT INTO trash VALUES(?,?,?,?,?)", batch, time.time(), json.dumps(p), json.dumps(v[0] if v else {}), c[0]["id"] if c else None)
+                run("DELETE FROM photos WHERE id=?", pid); run("UPDATE species SET cover=NULL WHERE cover=?", pid)
+                run("DELETE FROM visits WHERE id=? AND NOT EXISTS(SELECT 1 FROM photos WHERE visit=?)", p["visit"], p["visit"])
+        return batch
+
+
+def _put(table, row):
+    run(f"INSERT INTO {table}({','.join(row)}) VALUES({','.join('?' * len(row))})", *row.values())
+
+
+def undo(batch):
+    with _lock:
+        moved = {}
+        for r in q("SELECT * FROM trash WHERE batch=? ORDER BY rowid", batch):
+            p, v = json.loads(r["photo"]), json.loads(r["visit"])
+            if v and v["id"] not in moved:
+                now = q("SELECT started, source FROM visits WHERE id=?", v["id"])
+                same = now and abs(now[0]["started"] - v["started"]) < 1 and now[0]["source"] == v["source"]
+                old = v["id"]
+                if not now: _put("visits", v)
+                elif not same:      # that number has since gone to a newer visit
+                    v["id"] = q("SELECT max(id)+1 n FROM visits")[0]["n"]; _put("visits", v)
+                moved[old] = v["id"]
+            p["visit"] = moved.get(p["visit"], p["visit"])
+            if q("SELECT 1 FROM photos WHERE id=?", p["id"]): p["id"] = q("SELECT max(id)+1 n FROM photos")[0]["n"]
+            _put("photos", p)
+            if r["cover"]: run("UPDATE species SET cover=? WHERE id=?", p["id"], r["cover"])
+        run("DELETE FROM trash WHERE batch=?", batch)
+
+
 def tidy():
-    """Throw away old empty frames. Anything with a bird in it is never deleted automatically."""
+    """Empties the trash after a day, and throws away old empty frames. Anything with a bird in it is never deleted automatically."""
+    for r in q("SELECT rowid i, photo FROM trash WHERE t<?", time.time() - 86400):
+        name = json.loads(r["photo"])["file"]
+        if not q("SELECT 1 FROM photos WHERE file=?", name): delete_photo_files(name)
+        run("DELETE FROM trash WHERE rowid=?", r["i"])
     old = time.time() - settings["keep_empty_days"] * 86400
     for v in q("SELECT v.id, p.file FROM visits v JOIN photos p ON p.visit=v.id WHERE v.kind='empty' AND v.confirmed=0 AND v.started<?", old):
         f = VIEWS / v["file"]

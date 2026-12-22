@@ -55,7 +55,7 @@ def percent(v):
 def battery():
     r = q("SELECT * FROM energy WHERE t>? AND battery>2.5 ORDER BY t DESC LIMIT 1", time.time() - 1800)
     if not r: return None
-    return {"percent": percent(r[0]["battery"]), "volts": r[0]["battery"], "charging": r[0]["solar"] > 4.4, "at": r[0]["t"]}
+    return {"percent": percent(r[0]["battery"]), "volts": r[0]["battery"], "solar": r[0]["solar"], "charging": r[0]["solar"] > 4.4, "at": r[0]["t"]}
 
 
 def low():
