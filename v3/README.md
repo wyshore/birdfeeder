@@ -7,10 +7,11 @@ The Pi takes photos, filters out empty ones, names the birds and serves the app.
 | `bash setup/install.sh` | Installs v3 beside the old system and switches the old one off (nothing is deleted) |
 | `bash setup/bring_photos.sh` | Copies old photos out of Firebase and sorts them |
 | `bash setup/save_power.sh` | Turns off HDMI, Bluetooth and other unused parts, then reboot |
+| `bash setup/update.sh` | Gets the latest version from GitHub and restarts |
 | `bash setup/rollback.sh` | Puts the old system back |
 | `journalctl -u birdfeeder-v3 -f` | Shows what it's doing |
 
-**Phone:** open the address, then Share > Add to Home Screen. **Welcome note:** add `#gift` to the address.
+**Phone:** open the address, then Share > Add to Home Screen. **Welcome note:** add `#gift` to the address. **Debug page:** add `#workshop`.
 
 ## How it works
 - `feeder/watch.py`: motion sensor interrupt, then photos until the bird has gone (3 empty looks in a row).

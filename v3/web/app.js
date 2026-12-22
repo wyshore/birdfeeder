@@ -3,7 +3,7 @@ const $ = (s, r = document) => r.querySelector(s), main = $("#main");
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const get = async p => { const r = await fetch("/api/" + p); if (!r.ok) throw Error((await r.json()).error); return r.json(); };
 const post = async (p, d = {}) => { const r = await fetch("/api/" + p, { method: "POST", headers: { "X-Feeder": "1" }, body: JSON.stringify(d) }); const j = await r.json(); if (!r.ok) throw Error(j.error); return j; };
-const toast = m => { const t = $("#toast"); t.textContent = m; t.classList.add("on"); clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove("on"), 2600); };
+const toast = m => { const t = $("#toast"); t.textContent = m; t.classList.add("on"); clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove("on"), 3400); };
 const recall = k => { try { return localStorage.getItem(k); } catch { return null; } }, keep = (k, v) => { try { localStorage.setItem(k, v); } catch { } };
 const date = t => new Date(t * 1000), time = t => date(t).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 const dayKey = t => date(t).toDateString();
@@ -25,7 +25,7 @@ const pages = {
     if (kind !== "bird" || fav) return list(kind, fav);
     const [vs, who] = await Promise.all([get("visits?n=80"), get("visits?kind=unknown&n=30")]);
     shown = [...who, ...vs];
-    if (!vs.length && !who.length) return `<h1>Waiting for the first visitor</h1><p class="soft" style="margin-top:12px;max-width:46ch">Fill the feeder and keep watch. Birds show up here by themselves, a few seconds after they land.</p>`;
+    if (!vs.length && !who.length) return `<h1>Waiting for the first visitor</h1><p class="soft" style="margin-top:12px;max-width:46ch">Fill the feeder and keep watch. Birds show up here by themselves, a few seconds after they land.</p>${S.counts.empty ? `<a class="btn" style="margin-top:20px" href="#today?kind=empty">Nobody home (${S.counts.empty})</a>` : ""}`;
     const today = vs.filter(v => dayKey(v.started) === new Date().toDateString()), pool = today.length ? today : byDay(vs)[0] || [];
     const star = [...pool].sort((a, b) => best(b).fav - best(a).fav || b.score - a.score)[0], n = {};
     pool.forEach(v => n[v.name] = (n[v.name] || 0) + 1);
@@ -60,8 +60,27 @@ const pages = {
       <label class="switch"><span><b>Watch for birds</b><br><span class="soft">Takes photos when something lands, during daylight.</span></span><input type="checkbox" data-set="watching" ${S.settings.watching ? "checked" : ""}></label>
       <label class="switch"><span><b>Late-night sleep</b><br><span class="soft">Turns WiFi off from 11 pm until just before sunrise to save battery. The feeder can't be reached during that time.</span></span><input type="checkbox" data-set="night_wifi_off" ${S.settings.night_wifi_off ? "checked" : ""}></label>
       </section>
-      ${S.daylight ? "" : `<section><h2>Try the motion sensor</h2><p class="soft" style="margin:8px 0 14px;max-width:52ch">After dark the feeder ignores movement. This makes it watch for 15 minutes anyway.</p><button id="test">Watch for 15 minutes</button></section>`}
+      ${S.daylight ? "" : `<section><h2>Try the motion sensor</h2><p class="soft" style="margin:8px 0 14px;max-width:52ch">After dark the feeder ignores movement. This makes it watch for 15 minutes anyway. Photos without a bird go to Nobody home, at the bottom of Today.</p><button id="test">Watch for 15 minutes</button></section>`}
       <section><h2>Details</h2><dl><dt>Last visitor</dt><dd>${S.last ? `${dayName(S.last)}, ${time(S.last)}` : "None yet"}</dd><dt>Daylight</dt><dd>${time(S.sunrise)} to ${time(S.sunset)}</dd><dt>Photos</dt><dd>${S.photos.toLocaleString()}</dd><dt>Space left</dt><dd>${S.free_gb} GB</dd></dl></section>`;
+  },
+  async workshop() {
+    let on = true, prev; leave = () => on = false;
+    const tick = async () => {
+      if (!on) return;
+      try {
+        const w = await get("workshop"); if (!on || !$("#w")) return;
+        const cpu = prev ? Math.max(0, (w.cpu - prev.cpu) / (w.up - prev.up) * 100).toFixed(0) + "%" : "…"; prev = w;
+        const rows = [["Movement right now", w.moving ? "Yes" : "No"], ["Movements since start", `${w.moves}${w.last_move ? `, last at ${time(w.last_move)}` : ""}`], ["Will it take photos?", w.blocked ? `No: ${w.blocked}` : "Yes"], ["Camera", w.camera], ...(w.test_left ? [["Night test", `${Math.ceil(w.test_left / 60)} min left`]] : []),
+          ["This program", `${cpu} of one CPU core, ${w.used_mb} MB`], ["Memory free", `${w.free_mb} MB`], ["Temperature", w.temp ? `${w.temp.toFixed(0)} °C` : "Unknown"], ["WiFi signal", w.wifi_dbm ? `${w.wifi_dbm} dBm` : "Unknown"], ["Supply voltage", w.power_low_now ? "Too low right now" : w.power_low_before ? "Dipped too low since it started" : "Fine"], ["Running for", w.up > 7200 ? `${(w.up / 3600).toFixed(1)} hours` : `${Math.round(w.up / 60)} minutes`]];
+        $("#w").innerHTML = rows.map(([a, b]) => `<dt>${a}</dt><dd>${esc(b)}</dd>`).join("");
+        $("#ev").innerHTML = w.events.map(e => `<li><span class="soft">${date(e[0]).toLocaleTimeString()}</span> ${esc(e[1])}</li>`).join("");
+      } catch { }
+      setTimeout(tick, 2000);
+    };
+    setTimeout(tick);
+    return `<h1>Workshop</h1><p class="soft" style="margin-top:8px">Updates every 2 seconds while this page is open.</p><dl id="w"></dl>
+      <div class="row" style="margin-top:22px"><button id="test">Watch for 15 minutes</button><button id="pretend">Pretend something moved</button><button id="check">Check battery sensor</button><button id="journal">Show service log</button><button id="restart">Restart feeder program</button></div>
+      <div id="out" style="margin-top:16px"></div><section><h2>What it's been doing</h2><ul class="log" id="ev"></ul></section>`;
   },
   async gift() {
     const g = S.settings.gift;
@@ -201,7 +220,11 @@ document.addEventListener("click", guard(async e => {
   else if (b.id === "stop") stopLive();
   else if (b.id === "snap") { b.disabled = true; b.textContent = "Taking it…"; try { const v = await post("snap"); shown = [v]; openVisit(v); } finally { b.disabled = false; b.textContent = "Take a photo"; } }
   else if (b.id === "more") { const old = shown.filter(v => v.kind === "bird"), v = await get(`visits?n=80&before=${old.at(-1).started}`); shown.push(...v); $("#days").innerHTML = days(old.concat(v)); if (v.length < 80) b.remove(); }
-  else if (b.id === "test") { await post("test"); toast("Watching for 15 minutes"); }
+  else if (b.id === "test") { await post("test"); toast("Watching for 15 minutes. Photos without a bird go to Nobody home."); }
+  else if (b.id === "pretend") { await post("pretend"); toast("Told it something moved"); }
+  else if (b.id === "check") { b.disabled = true; try { const r = await post("check"); $("#out").innerHTML = `<h2>Battery sensor</h2><ul class="log">${r.map(x => `<li>${x.ok ? "✓" : "✗"} ${esc(x.text)}</li>`).join("")}</ul>`; } finally { b.disabled = false; } }
+  else if (b.id === "journal") { const r = await post("journal"); $("#out").innerHTML = `<h2>Service log</h2><pre>${esc(r.text)}</pre>`; }
+  else if (b.id === "restart") { await post("restart"); toast("Restarting. Give it 20 seconds."); }
   else if (b.id === "rewrap") { await post("rewrap"); birds = []; toast("Wrapped. Close the app now, or you'll open it again."); }
   else if (b.id === "preview") { const f = $("#gift"); welcome({ title: f.elements.title.value, message: f.elements.message.value }, true); }
 }));

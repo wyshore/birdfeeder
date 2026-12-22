@@ -32,6 +32,15 @@ assert not list(store.PHOTOS.iterdir())
 F.cam = Cam([Path(folder) / n for n in ('Bird3.jpg', 'Bird5.jpg', 'Chickadee8.jpg')] + [empty]); F.capture_visit()
 v = {x['species']: len(store.visit(x['id'])['photos']) for x in store.q('SELECT * FROM visits')}
 assert v == {'dark-eyed-junco': 2, 'black-capped-chickadee': 1}, v
+# movement that carries on through the rest after a false alarm still counts
+import threading
+class Pir: value = 1
+F.pir = Pir(); F.pause_until = time.monotonic() + .2; F.motion.clear(); F.look_again(); assert F.motion.is_set(); F.pir = None; F.motion.clear()
+F.pause_until = 0; F.test_until = time.monotonic() + 99; assert F.not_now() is None, F.not_now()
+F.want_live = True; assert "live" in F.not_now(); F.want_live = False
+# the whole loop, from a movement to a saved visit
+F.cam = Cam([empty]); n = len(store.q("SELECT id FROM visits")); threading.Thread(target=F.run, daemon=True).start(); F.motion.set(); time.sleep(6)
+assert len(store.q("SELECT id FROM visits")) == n + 1 and F.moves == 1
 # settings refuse nonsense
 s = store.update_settings({"sleep_hour": 99, "watching": "yes", "evil": 1, "camera": {"wb": "purple", "ev": 9, "shutter": 1000}})
 assert s["sleep_hour"] == 24 and s["watching"] is True and "evil" not in s and s["camera"]["wb"] == "auto" and s["camera"]["ev"] == 3

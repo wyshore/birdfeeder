@@ -1,7 +1,10 @@
 """Battery readings, daylight times and the late-night WiFi rest."""
 import math, subprocess, time
 from datetime import datetime, timedelta, timezone
+from .diag import _i2c, log
 from .store import run, q, settings
+
+_bad = False
 
 ADC, SOLAR, BATTERY = 0x48, (0xC183, 2.419), (0xD183, 1.435)   # config word, divider ratio
 # Resting voltage to charge for one lithium-ion cell. The curve is flat in the middle, so a straight line misleads.
@@ -16,18 +19,21 @@ def _read(bus, word, ratio):
 
 
 def log_energy():
+    global _bad
     try:
         import smbus2
     except ImportError:
         return
     for attempt in range(3):
         try:
-            with smbus2.SMBus(1) as bus:
+            with _i2c, smbus2.SMBus(1) as bus:
                 run("INSERT OR REPLACE INTO energy VALUES(?,?,?)", time.time(), round(_read(bus, *BATTERY), 3), round(_read(bus, *SOLAR), 3))
+            _bad = False
             return
         except OSError as e:
             err = e; time.sleep(.3)
-    print(f"battery reading failed: {err}", flush=True)
+    if not _bad: log(f"battery sensor failed: {err}")
+    _bad = True
 
 
 def percent(v):

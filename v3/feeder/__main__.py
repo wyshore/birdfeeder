@@ -5,7 +5,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 import shutil
-from . import power, store
+from . import diag, power, store
 from .store import q, run, settings
 from .watch import Feeder
 
@@ -55,6 +55,12 @@ def hours(sid):
 def energy():
     rows = q("SELECT t, battery, solar FROM energy WHERE t>? AND battery>2.5 ORDER BY t", time.time() - 7 * 86400)
     return [[r["t"], power.percent(r["battery"]), r["solar"]] for r in rows[::max(1, len(rows) // 400)]]
+
+
+def workshop():
+    left = max(0, round(feeder.test_until - time.monotonic()))
+    return {**diag.system(), "moving": bool(feeder.pir and feeder.pir.value), "moves": feeder.moves, "last_move": feeder.last_move, "test_left": left,
+            "blocked": feeder.not_now(), "camera": "live view" if feeder.want_live else "taking photos" if feeder.busy.locked() else "off", "events": diag.events()}
 
 
 def edit_visit(vid, d):
@@ -110,7 +116,7 @@ class Web(BaseHTTPRequestHandler):
             top, _, rest = p.partition("/")
             keep = "private, max-age=31536000, immutable"
             if top == "api":
-                fn = {"status": status, "species": species, "energy": energy, "visits": lambda: visits(a)}.get(rest)
+                fn = {"status": status, "species": species, "energy": energy, "workshop": workshop, "visits": lambda: visits(a)}.get(rest)
                 if fn: return self.json(fn())
                 if rest.startswith("hours/"): return self.json(hours(rest[6:]))
                 return self.json({"error": "not found"}, 404)
@@ -138,7 +144,12 @@ class Web(BaseHTTPRequestHandler):
                 store.update_settings(d)
                 if "camera" in d and feeder.want_live: feeder.cam.apply()
                 return self.json(settings)
-            if what == "test": feeder.test_until = time.monotonic() + 900; return self.json({"ok": True})
+            if what == "test": feeder.test_until = time.monotonic() + 900; diag.log("watching for 15 minutes, even in the dark"); return self.json({"ok": True})
+            if what == "check": return self.json(diag.sensor_check())
+            if what == "pretend": feeder.motion.set(); return self.json({"ok": True})
+            if what == "journal": return self.json({"text": diag.journal()})
+            if what == "restart":
+                self.json({"ok": True}); diag.log("restarting"); threading.Timer(.5, os._exit, (1,)).start(); return
             if what == "rewrap": run("UPDATE species SET greeted=0"); return self.json({"ok": True})
             if what == "snap": return self.json(store.visit(feeder.take_photo()) or {})
             if what == "visit": return self.json(edit_visit(int(key), d))
@@ -148,7 +159,7 @@ class Web(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError, TimeoutError): self.close_connection = True
         except ValueError as e: self.json({"error": str(e)}, 400)
         except Exception as e:
-            print(f"request failed: {e!r}", flush=True); self.json({"error": "The camera didn't respond. Try again in a moment."}, 500)
+            diag.log(f"request failed: {e!r}"); self.json({"error": "The camera didn't respond. Try again in a moment."}, 500)
 
     def live(self):
         self.close_connection = True

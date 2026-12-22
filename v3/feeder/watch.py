@@ -4,6 +4,7 @@ from datetime import datetime
 from PIL import Image
 from . import vision, power
 from .camera import open_camera
+from .diag import log
 from .store import PHOTOS, VIEWS, THUMBS, q, run, settings, tidy
 
 MERGE = 90   # the same species back within this many seconds is still the same visit
@@ -92,6 +93,7 @@ class Feeder:
         self.viewers, self.live_until = 0, 0
         self.pir = None
         self.pause_until = self.test_until = 0
+        self.moves, self.last_move, self.said = 0, None, None
         self.awake_until = time.monotonic() + 900   # reachable for 15 minutes after every start
 
     # ---- motion ----
@@ -101,14 +103,34 @@ class Feeder:
             self.pir = DigitalInputDevice(4, pull_up=False)
             self.pir.when_activated = self.motion.set
         threading.Thread(target=self._chores, daemon=True).start()
+        log("feeder started")
         while True:
             self.motion.wait(); self.motion.clear()
-            if not settings["watching"] or not (power.daylight() or time.monotonic() < self.test_until) or power.low() or self.want_live or time.monotonic() < self.pause_until:
+            self.moves += 1; self.last_move = time.time()
+            why = self.not_now()
+            if why:
+                if why != self.said: log(f"movement ignored: {why}")
+                self.said = why
+                if why == "short rest": self.look_again()
                 continue
+            self.said = None
             try:
                 self.capture_visit()
             except Exception as e:
-                print(f"capture failed: {e!r}", flush=True); time.sleep(5)
+                log(f"capture failed: {e!r}"); time.sleep(5)
+            self.look_again()
+
+    def not_now(self):
+        if not settings["watching"]: return "Watch for birds is off"
+        if not (power.daylight() or time.monotonic() < self.test_until): return "it's dark out"
+        if power.low(): return "battery is low"
+        if self.want_live: return "live view is using the camera"
+        if time.monotonic() < self.pause_until: return "short rest"
+
+    def look_again(self):
+        """The sensor only speaks up when movement starts. If it's still going after our rest, count that as new movement."""
+        time.sleep(max(0, self.pause_until - time.monotonic()))
+        if self.pir and self.pir.value: self.motion.set()
 
     def capture_visit(self):
         visit, misses, hits = Visit(), 0, 0
@@ -127,8 +149,9 @@ class Feeder:
             finally:
                 self.cam.stop()
         visit.close(); os.sync()      # onto the card now, in case the battery dies
-        if not hits:
-            self.pause_until = time.monotonic() + 10    # false alarm: take a breath
+        r = q("SELECT v.kind, s.name FROM visits v LEFT JOIN species s ON s.id=v.species WHERE v.id=?", visit.id) if visit.id else []
+        log(f"visit: {hits} photos, {(r[0]['name'] or 'not sure who') if r else 'gone'}" if hits else "movement, but no bird in the picture")
+        self.pause_until = time.monotonic() + (20 if hits >= settings["max_photos"] else 0 if hits else 10)
 
     def take_photo(self):
         """The shutter button: works with or without the live view."""
@@ -182,7 +205,7 @@ class Feeder:
                 finally:
                     self.cam.stop()
         except Exception as e:
-            print(f"live view failed: {e!r}", flush=True)
+            log(f"live view failed: {e!r}")
         finally:
             with self.cond:
                 self.want_live, self.frame = False, None
@@ -199,5 +222,5 @@ class Feeder:
                 if rest != resting:
                     power.wifi(not rest); resting = rest
             except Exception as e:
-                print(f"chore failed: {e!r}", flush=True)
+                log(f"chore failed: {e!r}")
             n += 1; time.sleep(60)
