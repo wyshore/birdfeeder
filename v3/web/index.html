@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#E3EAE6">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Birdfeeder">
+<title>Birdfeeder</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon.png"><link rel="icon" href="icon.png">
+<link rel="stylesheet" href="style.css">
+<svg width="0" height="0" aria-hidden="true"><defs>
+<symbol id="bird" viewBox="0 0 100 80"><path d="M6 33 20 27C24 14 36 8 48 11c9 2 15 9 20 17l27 21-25-1c-5 11-15 17-27 17l-3 12h-4l2-13-6-2-6 13h-4l5-15C16 53 15 42 18 35Z"/></symbol>
+<symbol id="i-today" viewBox="0 0 24 24"><path d="M3 5h18v14H3zM7 14l3-3 3 3 2-2 4 4"/><circle cx="16" cy="9" r="1"/></symbol>
+<symbol id="i-book" viewBox="0 0 24 24"><path d="M12 6C9 4 6 4 3 5v14c3-1 6-1 9 1 3-2 6-2 9-1V5c-3-1-6-1-9 1zv14"/></symbol>
+<symbol id="i-live" viewBox="0 0 24 24"><path d="M3 7h12v10H3zM15 11l6-3v8l-6-3"/></symbol>
+<symbol id="i-feeder" viewBox="0 0 24 24"><path d="M3 10 12 4l9 6M5 10v9h14v-9M4 19h16"/><circle cx="12" cy="14" r="2"/></symbol>
+</defs></svg>
+<nav aria-label="Main">
+<a href="#today"><svg><use href="#i-today"/></svg>Today</a>
+<a href="#book"><svg><use href="#i-book"/></svg>Bird book</a>
+<a href="#live"><svg><use href="#i-live"/></svg>Live</a>
+<a href="#feeder"><svg><use href="#i-feeder"/></svg>Feeder</a>
+</nav>
+<main id="main" tabindex="-1"></main>
+<dialog id="viewer" aria-label="Photo"></dialog>
+<dialog id="sheet" aria-label="Choose a bird"></dialog>
+<dialog id="party" aria-label="Surprise"></dialog>
+<div id="toast" role="status"></div>
+<script src="app.js"></script>
+</html>

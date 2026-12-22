@@ -1,0 +1,25 @@
+# Birdfeeder v3: local, no cloud
+
+The Pi takes photos, filters out empty ones, names the birds and serves the app. Any phone or laptop on the home WiFi opens it in a browser.
+
+| Command (on the Pi, from this folder) | What it does |
+|---|---|
+| `bash setup/install.sh` | Installs v3 beside the old system and switches the old one off (nothing is deleted) |
+| `bash setup/bring_photos.sh` | Copies old photos out of Firebase and sorts them |
+| `bash setup/save_power.sh` | Turns off HDMI, Bluetooth and other unused parts, then reboot |
+| `bash setup/rollback.sh` | Puts the old system back |
+| `journalctl -u birdfeeder-v3 -f` | Shows what it's doing |
+
+**Phone:** open the address, then Share > Add to Home Screen. **Welcome note:** add `#gift` to the address.
+
+## How it works
+- `feeder/watch.py`: motion sensor interrupt, then photos until the bird has gone (3 empty looks in a row).
+- `feeder/vision.py`: EfficientDet-Lite1 finds animals, then an iNaturalist MobileNet names them from 32 local species. Unsure ones go to "Who's this?".
+- `feeder/power.py`: battery readings, daylight hours, late-night WiFi rest.
+- `feeder/__main__.py`: the web server. `web/`: the app, no build step.
+- Photos and records live in `~/birdfeeder-data`. Empty photos clear after 3 days. Bird photos are never deleted automatically.
+
+## Working on it without a feeder
+`BIRD_FAKE_CAMERA=some/photos BIRD_PORT=8099 python -m feeder`, and `python -m tests.test_feeder some/photos empty.jpg`
+
+Models are from [google-coral/test_data](https://github.com/google-coral/test_data) (Apache 2.0). Font: Bricolage Grotesque (OFL).

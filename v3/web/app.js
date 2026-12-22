@@ -1,0 +1,218 @@
+"use strict";
+const $ = (s, r = document) => r.querySelector(s), main = $("#main");
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const get = async p => { const r = await fetch("/api/" + p); if (!r.ok) throw Error((await r.json()).error); return r.json(); };
+const post = async (p, d = {}) => { const r = await fetch("/api/" + p, { method: "POST", headers: { "X-Feeder": "1" }, body: JSON.stringify(d) }); const j = await r.json(); if (!r.ok) throw Error(j.error); return j; };
+const toast = m => { const t = $("#toast"); t.textContent = m; t.classList.add("on"); clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove("on"), 2600); };
+const recall = k => { try { return localStorage.getItem(k); } catch { return null; } }, keep = (k, v) => { try { localStorage.setItem(k, v); } catch { } };
+const date = t => new Date(t * 1000), time = t => date(t).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+const dayKey = t => date(t).toDateString();
+const dayName = t => { const k = dayKey(t), n = new Date(); if (k === n.toDateString()) return "Today"; n.setDate(n.getDate() - 1); if (k === n.toDateString()) return "Yesterday"; return date(t).toLocaleDateString([], { weekday: "long", month: "long", day: "numeric", ...(date(t).getFullYear() !== new Date().getFullYear() && { year: "numeric" }) }); };
+const short = t => date(t).toLocaleDateString([], { month: "short", day: "numeric", year: "numeric" });
+const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
+const best = v => v.photos.reduce((a, p) => (p.fav - a.fav || p.score - a.score) > 0 ? p : a, v.photos[0]);
+let S = {}, birds = [], shown = [], leave = null, turn = 0;
+const names = () => Object.fromEntries(birds.map(b => [b.id, b.name]));
+
+const tile = v => { const p = best(v); return p ? `<button class="tile" data-visit="${v.id}"><span class="pic"><img loading="lazy" src="/thumb/${esc(p.file)}" alt="">${v.photos.some(p => p.fav) ? '<i class="heart">♥</i>' : ""}${v.photos.length > 1 ? `<i>${v.photos.length}</i>` : ""}</span><b>${esc(v.name || (v.kind === "empty" ? "Nobody home" : "Who's this?"))}</b><small>${time(v.started)}</small></button>` : ""; };
+const byDay = vs => { const g = new Map(); vs.forEach(v => g.set(dayKey(v.started), [...(g.get(dayKey(v.started)) || []), v])); return [...g.values()]; };
+const days = vs => byDay(vs).map(d => `<section><h2>${dayName(d[0].started)}</h2><div class="grid">${d.map(tile).join("")}</div></section>`).join("");
+
+/* ---------- pages ---------- */
+const pages = {
+  async today(rest, q) {
+    const kind = q.get("kind") || "bird", fav = q.get("fav");
+    if (kind !== "bird" || fav) return list(kind, fav);
+    const [vs, who] = await Promise.all([get("visits?n=80"), get("visits?kind=unknown&n=30")]);
+    shown = [...who, ...vs];
+    if (!vs.length && !who.length) return `<h1>Waiting for the first visitor</h1><p class="soft" style="margin-top:12px;max-width:46ch">Fill the feeder and keep watch. Birds show up here by themselves, a few seconds after they land.</p>`;
+    const today = vs.filter(v => dayKey(v.started) === new Date().toDateString()), pool = today.length ? today : byDay(vs)[0] || [];
+    const star = [...pool].sort((a, b) => best(b).fav - best(a).fav || b.score - a.score)[0], n = {};
+    pool.forEach(v => n[v.name] = (n[v.name] || 0) + 1);
+    const head = today.length ? `${plural(today.length, "visit")} today` : S.daylight ? "Quiet so far today" : "The birds are asleep";
+    return `<div class="top"><h1>${head}</h1>${batt()}</div>
+      ${star ? `<button class="hero" data-visit="${star.id}" aria-label="Open the best photo"><img src="/view/${esc(best(star).file)}" alt="${esc(star.name)}"></button>` : ""}
+      ${pool.length ? `<p class="soft">${today.length ? "So far" : dayName(pool[0].started)}</p><div class="tally" style="margin-top:2px">${Object.entries(n).sort((a, b) => b[1] - a[1]).map(([k, c]) => `<span><b>${c}</b> ${esc(k)}</span>`).join("")}</div>` : ""}
+      ${who.length ? `<section class="who"><h2>Who's this?</h2><p>${plural(S.counts.unknown, "visitor")} I couldn't name for sure.</p><div class="strip">${who.map(tile).join("")}</div></section>` : ""}
+      <div id="days">${days(vs)}</div>
+      <div class="row" style="margin-top:30px">${vs.length === 80 ? '<button id="more">Show earlier days</button>' : ""}<a class="btn" href="#today?fav=1">Favourites</a><a class="btn" href="#today?kind=empty">Nobody home (${S.counts.empty || 0})</a></div>`;
+  },
+  async book(id) {
+    birds = await get("species");
+    if (id) return birdPage(decodeURIComponent(id));
+    const got = birds.filter(b => b.visits);
+    return `<h1>${got.length ? `${plural(got.length, "bird")} collected` : "An empty bird book"}</h1><p class="soft" style="margin-top:10px">${birds.length - got.length} still to find around here.</p>
+      <div class="stamps">${birds.map(b => b.visits ? `<button class="stamp" data-go="book/${esc(b.id)}"><img loading="lazy" src="/thumb/${esc(b.photo)}" alt=""><b>${esc(b.name)}</b><small><span>${plural(b.visits, "visit")}</span></small></button>`
+      : `<button class="stamp empty" data-go="book/${esc(b.id)}"><span class="blank"><svg><use href="#bird"/></svg></span><b>${esc(b.name)}</b><small>Not seen yet</small></button>`).join("")}</div>`;
+  },
+  async live() {
+    leave = () => { const i = $("#feed"); if (i) i.src = "data:,"; };
+    return `<div class="top"><h1>Live</h1>${batt()}</div><div class="stage" id="stage">${idle()}</div>
+      <div class="row" style="margin-top:14px"><button class="main grow" id="snap">Take a photo</button><button id="stop" hidden>Stop</button></div>
+      <section><h2>Camera</h2><p class="soft">Changes show in the live picture and apply to every bird photo from now on.</p><div id="cam">${camPanel()}</div></section>`;
+  },
+  async feeder() {
+    const e = await get("energy"), b = S.battery;
+    return `<h1>Feeder</h1>
+      ${b ? `<div class="batt"><div class="cell ${b.percent < 15 ? "low" : ""}"><i style="width:${Math.max(4, b.percent)}%"></i></div><div><strong>${b.percent}%</strong><br><span class="soft">${b.charging ? "Sun on the panels" : "Running on battery"}</span></div></div>${S.resting ? "<p style='margin-top:12px'>The battery is low, so the feeder has paused photos until the sun is back.</p>" : ""}` : `<p style="margin-top:14px">No battery reading right now. Photos still work.</p>`}
+      ${e.length > 2 ? `<section><h2>Battery this week</h2>${chart(e)}</section>` : ""}
+      <section><h2>Settings</h2>
+      <label class="switch"><span><b>Watch for birds</b><br><span class="soft">Takes photos when something lands, during daylight.</span></span><input type="checkbox" data-set="watching" ${S.settings.watching ? "checked" : ""}></label>
+      <label class="switch"><span><b>Late-night sleep</b><br><span class="soft">Turns WiFi off from 11 pm until just before sunrise to save battery. The feeder can't be reached during that time.</span></span><input type="checkbox" data-set="night_wifi_off" ${S.settings.night_wifi_off ? "checked" : ""}></label>
+      </section>
+      <section><h2>Details</h2><dl><dt>Last visitor</dt><dd>${S.last ? `${dayName(S.last)}, ${time(S.last)}` : "None yet"}</dd><dt>Daylight</dt><dd>${time(S.sunrise)} to ${time(S.sunset)}</dd><dt>Photos</dt><dd>${S.photos.toLocaleString()}</dd><dt>Space left</dt><dd>${S.free_gb} GB</dd></dl></section>`;
+  },
+  async gift() {
+    const g = S.settings.gift;
+    return `<h1>Write the welcome note</h1><p class="soft" style="margin-top:10px">It appears once on each phone or computer, the first time the app is opened. Leave it blank for no note.</p>
+      <form id="gift" style="display:grid;gap:14px;margin-top:20px;max-width:560px"><label>Title<input type="text" name="title" maxlength="60" value="${esc(g.title)}"></label><label>Message<textarea name="message" rows="6">${esc(g.message)}</textarea></label><div class="row"><button class="main">Save note</button><button type="button" id="preview">Preview</button></div></form>
+      <section><h2>Re-wrap the surprise</h2><p class="soft" style="max-width:52ch;margin:8px 0 14px">Makes every "New in the bird book" celebration play again. Do this last, after testing.</p><button id="rewrap">Re-wrap it</button></section>`;
+  }
+};
+async function list(kind, fav) {
+  const vs = shown = await get(fav ? "visits?fav=1&n=200" : `visits?kind=${encodeURIComponent(kind)}&n=200`);
+  const empty = kind === "empty";
+  return `<a href="#today" class="btn">Back</a><h1 style="margin-top:18px">${fav ? "Favourites" : empty ? "Nobody home" : "Who's this?"}</h1><p class="soft" style="margin-top:8px;max-width:52ch">${fav ? "Tap the heart on a photo to keep it here." : empty ? `Photos with no bird in them. They clear themselves after ${plural(S.settings.keep_empty_days, "day")}.` : ""}</p>${vs.length ? days(vs) : "<p style='margin-top:24px'>Nothing here yet.</p>"}`;
+}
+async function birdPage(id) {
+  const b = birds.find(x => x.id === id); if (!b) return "<h1>That bird isn't in the book</h1>";
+  const [vs, h] = await Promise.all([get(`visits?species=${encodeURIComponent(id)}&n=200`), get("hours/" + encodeURIComponent(id))]); shown = vs;
+  const top = Math.max(...h, 1);
+  return `<a href="#book" class="btn">Back to the book</a><div class="bird">
+    <div class="stamp big ${b.visits ? "" : "empty"}">${b.visits ? `<img src="/thumb/${esc(b.photo)}" alt="">` : '<span class="blank"><svg><use href="#bird"/></svg></span>'}<b>${esc(b.name)}</b><small><span>${esc(b.sci)}</span></small></div>
+    <div><p style="font-size:1.2rem;max-width:44ch">${esc(b.about)}</p>
+    ${b.visits ? `<dl><dt>Visits</dt><dd>${b.visits}</dd><dt>First seen</dt><dd>${short(b.first)}</dd><dt>Last seen</dt><dd>${dayName(b.last)}, ${time(b.last)}</dd></dl>
+    <section><h2>When it visits</h2><div class="bars" role="img" aria-label="Visits by hour">${h.slice(4, 23).map(n => `<i class="${n ? "" : "z"}" style="height:${n / top * 100}%"></i>`).join("")}</div><div class="axis"><span>4 am</span><span>1 pm</span><span>10 pm</span></div></section>` : "<p class='soft' style='margin-top:12px'>Hasn't visited yet.</p>"}
+    <section><h2><label for="notes">Field notes</label></h2><textarea id="notes" data-bird="${esc(b.id)}" rows="3" placeholder="Nicknames, habits, favourite seeds" style="margin-top:10px">${esc(b.notes)}</textarea></section></div></div>${days(vs)}`;
+}
+const batt = () => S.battery ? `<span class="soft" style="white-space:nowrap">Battery ${S.battery.percent}%</span>` : "";
+function chart(e) {
+  const a = e[0][0], w = (e.at(-1)[0] - a) || 1, X = t => ((t - a) / w * 600).toFixed(1), pts = e.map(r => `${X(r[0])},${(150 - r[1] * 1.4).toFixed(1)}`);
+  return `<svg class="chart" viewBox="0 0 600 160" preserveAspectRatio="none" role="img" aria-label="Battery charge over time"><path d="M0 10H600M0 80H600M0 150H600" stroke="var(--mist)" vector-effect="non-scaling-stroke"/><polyline points="${pts.join(" ")}" fill="none" stroke="var(--violet)" stroke-width="3" stroke-linejoin="round" vector-effect="non-scaling-stroke"/></svg><div class="axis"><span>${short(a)}</span><span>Lines mark 0, 50 and 100%</span><span>Now</span></div>`;
+}
+
+/* ---------- camera ---------- */
+const idle = () => `<div><p>The camera only runs while someone is watching, to save battery.</p><button class="main" id="start">Start watching</button></div>`;
+const LOOKS = { Everyday: { shutter: 0, gain: 0, ev: 0, fast: true, wb: "auto", contrast: 1, saturation: 1, sharpness: 1, brightness: 0 }, "Freeze wings": { shutter: 1000, gain: 0, ev: 0, fast: true }, "Gloomy day": { shutter: 0, gain: 0, ev: 1, fast: false, wb: "cloudy" }, "Backlit birds": { shutter: 0, gain: 0, ev: 1.3, fast: true } };
+const CTL = [["ev", "Exposure", -3, 3, .1, v => (v > 0 ? "+" : "") + (+v).toFixed(1) + " EV", "Raise it when birds look dark against a bright sky."], ["shutter", "Shutter speed", 0, 8, 1, v => v ? "1/" + v : "Auto", "Faster freezes wings but needs more light."], ["gain", "ISO", 0, 16, .5, v => +v ? "≈ " + v * 100 : "Auto", "Higher is brighter and grainier."],
+["distance_cm", "Focus distance", 8, 100, 1, v => v + " cm", ""], ["contrast", "Contrast", 0, 2.5, .05, v => (+v).toFixed(2), ""], ["saturation", "Colour", 0, 2.5, .05, v => (+v).toFixed(2), ""], ["sharpness", "Sharpness", 0, 6, .1, v => (+v).toFixed(1), ""], ["brightness", "Brightness", -.5, .5, .02, v => (+v).toFixed(2), ""]];
+const SPEEDS = [0, 60, 125, 250, 500, 1000, 2000, 4000, 8000];
+const speedIndex = us => us ? SPEEDS.reduce((b, s, i) => i && Math.abs(Math.log(1e6 / us / s)) < Math.abs(Math.log(1e6 / us / (SPEEDS[b] || 1e-9))) ? i : b, 1) : 0;
+function camPanel() {
+  const c = S.settings.camera, sel = (k, l, o) => `<div class="ctl"><label for="c-${k}">${l}</label><span></span><select id="c-${k}" data-cam="${k}" style="grid-column:1/-1">${Object.entries(o).map(([v, t]) => `<option value="${v}" ${c[k] === v ? "selected" : ""}>${t}</option>`).join("")}</select></div>`;
+  return `<div class="pick">${Object.keys(LOOKS).map(k => `<button data-look="${k}" aria-pressed="${Object.entries(LOOKS[k]).every(([a, b]) => c[a] === b)}">${k}</button>`).join("")}</div><div class="cols" style="margin-top:14px">
+    ${sel("focus", "Focus", { auto: "Automatic", manual: "Fixed distance" })}${sel("wb", "White balance", { auto: "Automatic", daylight: "Daylight", cloudy: "Cloudy", indoor: "Indoor", tungsten: "Tungsten", fluorescent: "Fluorescent" })}
+    ${CTL.map(([k, l, a, b, s, f, h]) => { const v = k === "shutter" ? speedIndex(c.shutter) : c[k]; return `<div class="ctl" ${k === "distance_cm" && c.focus === "auto" ? "hidden" : ""}><label for="c-${k}">${l}</label><output>${f(k === "shutter" ? SPEEDS[v] : v)}</output><input type="range" id="c-${k}" data-cam="${k}" min="${a}" max="${b}" step="${s}" value="${v}">${h ? `<small>${h}</small>` : ""}</div>`; }).join("")}</div>`;
+}
+async function setCam(d, redraw) { S.settings = await post("settings", { camera: d }); if (redraw) $("#cam").innerHTML = camPanel(); else document.querySelectorAll("[data-look]").forEach(b => b.setAttribute("aria-pressed", Object.entries(LOOKS[b.dataset.look]).every(([k, v]) => S.settings.camera[k] === v))); }
+function startLive() {
+  const s = $("#stage"); s.innerHTML = "<p>Waking the camera…</p>"; $("#stop").hidden = false;
+  const i = new Image(); i.id = "feed"; i.alt = "Live view of the feeder"; i.src = "/live.mjpg?" + Date.now(); s.append(i);
+  i.onerror = stopLive;
+  const limit = setTimeout(() => { if (i.isConnected) { stopLive(); toast("Live view paused to save battery"); } }, S.settings.live_minutes * 6e4); i.dataset.t = limit;
+}
+function stopLive() { const i = $("#feed"); if (i) { clearTimeout(+i.dataset.t); i.onerror = null; i.src = "data:,"; } if ($("#stage")) { $("#stage").innerHTML = idle(); $("#stop").hidden = true; } }
+
+/* ---------- photo viewer ---------- */
+let V = null;
+const viewer = $("#viewer"), sheet = $("#sheet"), party = $("#party");
+const cur = () => { const t = $(".track", viewer); return V.photos[Math.round(t.scrollLeft / (t.clientWidth || 1))] || V.photos[0]; };
+function openVisit(v, pid) {
+  if (!v || !v.photos?.length) return viewer.close(); V = v;
+  const i = shown.findIndex(x => x.id === v.id), title = v.name || (v.kind === "empty" ? "Nobody home" : "Who's this?"), n = names();
+  const guess = v.kind === "unknown" ? v.guesses.filter(g => g[1] > .05).slice(0, 2) : [];
+  viewer.innerHTML = `<div class="vtop"><div class="grow" style="flex:1"><h2>${esc(title)}</h2><small>${dayName(v.started)}, ${time(v.started)}<span id="count"></span></small></div><button id="heart" aria-label="Favourite"></button><button data-close aria-label="Close">✕</button></div>
+    <div class="track" tabindex="0">${v.photos.map((p, k) => `<img ${k ? 'loading="lazy"' : ""} src="/view/${esc(p.file)}" alt="${esc(title)}, photo ${k + 1}">`).join("")}</div>
+    <div class="vbot"><div class="row">${v.kind === "bird" ? `${v.confirmed ? "" : '<button class="main" data-v="confirm">That\'s right</button>'}<button data-v="name">Different bird</button><button data-v="cover">Use on stamp</button>` : `${guess.map(g => `<button class="main" data-name="${esc(g[0])}">${esc(n[g[0]] || g[0])}?</button>`).join("")}<button data-v="name">${guess.length ? "Someone else" : "Name this bird"}</button>`}${v.kind !== "empty" ? '<button data-v="empty">No bird here</button>' : ""}</div>
+    <div class="row"><button data-step="-1" ${i > 0 ? "" : "disabled"}>Previous</button><button data-step="1" ${i >= 0 && i < shown.length - 1 ? "" : "disabled"}>Next</button><button data-v="full">Full size</button><button class="danger" data-v="delete">Delete photo</button></div></div>`;
+  if (!viewer.open) viewer.showModal();
+  const t = $(".track", viewer), k = Math.max(0, v.photos.findIndex(p => p.id === pid)); t.scrollLeft = k * t.clientWidth;
+  const mark = () => { const p = cur(); $("#heart").textContent = p.fav ? "♥" : "♡"; $("#heart").setAttribute("aria-pressed", !!p.fav); $("#count").textContent = V.photos.length > 1 ? `, photo ${V.photos.indexOf(p) + 1} of ${V.photos.length}` : ""; };
+  t.onscroll = mark; mark(); t.focus();
+}
+function step(d) { const i = shown.findIndex(x => x.id === V.id) + d; if (shown[i]) openVisit(shown[i]); }
+let dirty = false;
+function changed(v, msg) { dirty = true; const i = shown.findIndex(x => x.id === V.id); if (v?.id) { if (i >= 0) shown[i] = v; } else if (i >= 0) shown.splice(i, 1); if (msg) toast(msg); return i; }
+async function nameIt(name) {
+  const was = V.kind, v = await post("visit/" + V.id, { species: name }); sheet.close();
+  const i = changed(v, `Filed under ${v.name}`); birds = await get("species");
+  // Working through the "Who's this?" pile: move straight to the next one.
+  const next = was === "unknown" && shown.slice(i + 1).concat(shown.slice(0, i)).find(x => x.kind === "unknown");
+  next ? openVisit(next) : was === "unknown" ? viewer.close() : openVisit(v);
+  greet();
+}
+async function pickBird() {
+  if (!birds.length) birds = await get("species");
+  sheet.innerHTML = `<div class="row"><h2 class="grow">Which bird is it?</h2><button data-close>Cancel</button></div><input type="search" placeholder="Search, or type a new name" aria-label="Bird name" style="margin-top:12px"><ul></ul>`;
+  const draw = () => { const t = $("input", sheet).value.trim(), f = birds.filter(b => b.name.toLowerCase().includes(t.toLowerCase())); $("ul", sheet).innerHTML = f.map(b => `<li><button data-name="${esc(b.id)}">${b.photo ? `<img src="/thumb/${esc(b.photo)}" alt="">` : '<svg><use href="#bird"/></svg>'}${esc(b.name)}</button></li>`).join("") + (t && !f.some(b => b.name.toLowerCase() === t.toLowerCase()) ? `<li><button data-name="${esc(t)}">Add “${esc(t)}”</button></li>` : ""); };
+  $("input", sheet).oninput = draw; draw(); sheet.showModal();
+}
+
+/* ---------- celebrations ---------- */
+function seeds() { for (let i = 0; i < 70; i++) { const s = document.createElement("i"); s.className = "seed"; s.style.cssText = `left:${Math.random() * 100}%;--x:${Math.random() * 120 - 60}px;background:${["#F5B62E", "#fff", "#8E6BE0", "#C98A4B"][i % 4]};animation-duration:${2 + Math.random() * 2.5}s;animation-delay:${Math.random() * .9}s`; party.append(s); setTimeout(() => s.remove(), 6000); } }
+function greet() {
+  const b = birds.find(b => b.visits && !b.greeted); if (!b || party.open || viewer.open) return;
+  party.innerHTML = `<h1>New in the bird book</h1><div class="stamp big"><img src="/thumb/${esc(b.photo)}" alt=""><b>${esc(b.name)}</b><small><span>First seen ${short(b.first)}</span></small></div><p>${esc(b.about)}</p><button class="main" data-greeted="${esc(b.id)}">Add to the book</button>`;
+  party.showModal(); seeds();
+}
+function welcome(g, preview) {
+  if (!g.title && !g.message) return false; const k = "note:" + g.title + g.message; if (!preview && recall(k)) return false;
+  party.innerHTML = `<h1>${esc(g.title)}</h1><p>${esc(g.message)}</p><button class="main" data-close>Open the bird book</button>`; party.showModal(); seeds(); if (!preview) keep(k, "1"); return true;
+}
+
+/* ---------- wiring ---------- */
+async function show() {
+  const my = ++turn; if (leave) { stopLive(); leave(); leave = null; }
+  const [path, qs] = (location.hash.slice(1) || "today").split("?"), [page, rest] = path.split("/"), fn = pages[page] ? page : "today";
+  document.querySelectorAll("nav a").forEach(a => a.hash === "#" + fn ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current"));
+  try {
+    S = await get("status"); if (!birds.length) birds = await get("species");
+    const html = await pages[fn](rest, new URLSearchParams(qs)); if (my !== turn) return;
+    main.innerHTML = html;
+    if (!welcome(S.settings.gift) && fn !== "gift" && fn !== "live") greet();
+  } catch (e) {
+    if (my !== turn) return; console.error(e);
+    main.innerHTML = `<h1>Can't reach the feeder</h1><p style="margin:12px 0 18px;max-width:46ch">Check that this device is on the home WiFi. The feeder also switches its WiFi off late at night, and stops when its battery is empty.</p><button class="main" id="retry">Try again</button>`;
+  }
+}
+const guard = f => async e => { try { await f(e); } catch (x) { console.error(x); toast(x.message === "Failed to fetch" ? "Lost the feeder. Check the WiFi and try again." : x.message); } };
+document.addEventListener("click", guard(async e => {
+  const b = e.target.closest("button"); if (!b) return; const d = b.dataset;
+  if (d.go) location.hash = d.go;
+  else if (d.visit) openVisit(shown.find(v => v.id == d.visit));
+  else if ("close" in d) b.closest("dialog").close();
+  else if (d.step) step(+d.step);
+  else if (d.name) await nameIt(d.name);
+  else if (d.greeted) { await post("species/" + d.greeted, { greeted: true }); birds.find(x => x.id === d.greeted).greeted = 1; party.close(); greet(); }
+  else if (d.look) await setCam(LOOKS[d.look], true);
+  else if (d.v) {
+    const p = cur();
+    if (d.v === "name") await pickBird();
+    else if (d.v === "full") window.open("/photo/" + p.file);
+    else if (d.v === "confirm") { const v = await post("visit/" + V.id, { confirm: true }); changed(v, "Thanks, noted"); openVisit(v, p.id); }
+    else if (d.v === "cover") { await post("photo/" + p.id, { cover: true }); dirty = true; toast("On the stamp"); }
+    else if (d.v === "empty") { const next = shown[shown.findIndex(x => x.id === V.id) + 1]; await post("visit/" + V.id, { kind: "empty" }); changed(null, "Moved to Nobody home"); next ? openVisit(next) : viewer.close(); }
+    else if (d.v === "delete" && confirm("Delete this photo for good?")) { const v = await post("photo/" + p.id, { delete: true }); changed(v, "Photo deleted"); v.id ? openVisit(v) : viewer.close(); }
+  }
+  else if (b.id === "heart") { const p = cur(), v = await post("photo/" + p.id, { fav: !p.fav }); changed(v); V = v; $(".track", viewer).onscroll(); }
+  else if (b.id === "retry") show();
+  else if (b.id === "start") startLive();
+  else if (b.id === "stop") stopLive();
+  else if (b.id === "snap") { b.disabled = true; b.textContent = "Taking it…"; try { const v = await post("snap"); shown = [v]; openVisit(v); } finally { b.disabled = false; b.textContent = "Take a photo"; } }
+  else if (b.id === "more") { const old = shown.filter(v => v.kind === "bird"), v = await get(`visits?n=80&before=${old.at(-1).started}`); shown.push(...v); $("#days").innerHTML = days(old.concat(v)); if (v.length < 80) b.remove(); }
+  else if (b.id === "rewrap") { await post("rewrap"); birds = []; toast("Wrapped. Close the app now, or you'll open it again."); }
+  else if (b.id === "preview") { const f = $("#gift"); welcome({ title: f.elements.title.value, message: f.elements.message.value }, true); }
+}));
+document.addEventListener("input", e => { const k = e.target.dataset.cam; if (k && e.target.type === "range") { const c = CTL.find(c => c[0] === k); e.target.parentNode.querySelector("output").textContent = c[5](k === "shutter" ? SPEEDS[e.target.value] : e.target.value); } });
+document.addEventListener("change", guard(async e => {
+  const t = e.target, d = t.dataset;
+  if (d.set) { S.settings = await post("settings", { [d.set]: t.checked }); toast("Saved"); }
+  else if (d.cam) { let v = t.type === "range" ? +t.value : t.value; if (d.cam === "shutter") v = v ? Math.round(1e6 / SPEEDS[v]) : 0; await setCam({ [d.cam]: v }, t.tagName === "SELECT"); }
+  else if (d.bird) { await post("species/" + d.bird, { notes: t.value }); birds.find(b => b.id === d.bird).notes = t.value; toast("Notes saved"); }
+}));
+document.addEventListener("submit", guard(async e => { e.preventDefault(); const f = e.target.elements; S.settings = await post("settings", { gift: { title: f.title.value, message: f.message.value } }); toast("Note saved"); }));
+viewer.addEventListener("close", () => { if (dirty) { dirty = false; birds = []; const y = scrollY; show().then(() => scrollTo(0, y)); } });
+document.addEventListener("keydown", e => { if (!viewer.open || sheet.open) return; const t = $(".track", viewer), n = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0; if (!n) return; e.preventDefault(); const k = V.photos.indexOf(cur()) + n; k >= 0 && k < V.photos.length ? t.scrollTo({ left: k * t.clientWidth, behavior: "smooth" }) : step(n); });
+document.addEventListener("visibilitychange", () => { if (document.hidden) stopLive(); });
+addEventListener("hashchange", () => { [viewer, sheet].forEach(d => d.open && d.close()); scrollTo(0, 0); show(); });
+show();
